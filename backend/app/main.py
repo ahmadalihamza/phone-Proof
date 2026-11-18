@@ -10,12 +10,14 @@ from threading import Lock
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy import text
 from .config import settings
 from .db import engine, SessionLocal
-from . import auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
+from . import auth, google_auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
 from .readiness import dependency_status, ReadinessDatabase
 
 logger=logging.getLogger('phoneproof')
@@ -54,11 +56,20 @@ async def lifespan(app):
 app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if settings.app_env!='production' else None)
 if settings.app_env=='production':
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(',') if host.strip()])
-for router in (auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router):
+for router in (auth.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router):
     app.include_router(router,prefix='/api/v1')
 app.include_router(reports.public_router)
 app.include_router(admin.router)
 app.include_router(admin.page_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if request.url.path.startswith('/api/v1/auth/'):
+        # Validation errors can contain submitted passwords, codes and Google ID tokens.
+        fields = [{key: item[key] for key in ('loc', 'msg', 'type')} for item in error.errors()]
+        return JSONResponse({'detail': fields}, status_code=422)
+    return await request_validation_exception_handler(request, error)
 
 
 @app.middleware('http')

@@ -152,7 +152,8 @@ def test_expired_verification_can_be_replaced_after_cooldown(client):
 def test_unconfigured_mail_is_reported_and_does_not_queue(client,monkeypatch):
     _,headers=register(client)
     monkeypatch.setattr(settings,'smtp_host','')
-    assert client.get(API+'/capabilities').json()=={'email_recovery_available':False,'email_verification_available':False}
+    capabilities=client.get(API+'/capabilities').json()
+    assert capabilities['email_recovery_available'] is capabilities['email_verification_available'] is False
     assert client.post(API+'/recovery/request',json={'email':'owner@example.com'}).status_code==503
     assert client.post(API+'/email/request-verification',headers=headers).status_code==503
     with SessionLocal() as db:

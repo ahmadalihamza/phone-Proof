@@ -66,14 +66,15 @@ def invalidate_actions(db,user_id,kind):
 
 @router.get('/capabilities')
 def capabilities():
-    return {'email_recovery_available':mail_available(),'email_verification_available':mail_available()}
+    return {'email_recovery_available':mail_available(),'email_verification_available':mail_available(),
+            'google_sign_in_available':bool(settings.google_web_client_id)}
 
 
 @router.post('/recovery/request',status_code=202)
 def request_recovery(data:RecoveryRequest,db=Depends(get_db,scope='function')):
     if not mail_available():raise HTTPException(503,'Email recovery is not configured for this service')
     user=db.scalar(select(User).where(User.email==str(data.email).lower()).with_for_update())
-    if user:enqueue_action(db,user,'PASSWORD_RESET')
+    if user and user.password_hash != '!':enqueue_action(db,user,'PASSWORD_RESET')
     # Neither token nor account existence is disclosed through this response.
     return {'message':'If the account exists, a recovery email will be queued. Check your inbox.'}
 

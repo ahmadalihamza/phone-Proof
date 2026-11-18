@@ -89,10 +89,10 @@ def register(data: Credentials, db=Depends(get_db, scope='function')):
 def login(data: Credentials, db=Depends(get_db, scope='function')):
     user = db.scalar(select(User).where(User.email == str(data.email).lower()).with_for_update())
     try:
-        hasher.verify(user.password_hash if user else dummy_hash, data.password)
+        hasher.verify(user.password_hash if user and user.password_hash != '!' else dummy_hash, data.password)
     except (VerificationError, InvalidHashError):
         raise HTTPException(401, 'Invalid email or password')
-    if not user:
+    if not user or user.password_hash == '!':
         raise HTTPException(401, 'Invalid email or password')
     mfa_ok=False
     if user.role=='system_admin':

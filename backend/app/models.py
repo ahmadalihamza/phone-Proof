@@ -12,6 +12,7 @@ class User(Base):
     __tablename__ = 'users'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(254), unique=True)
+    google_subject: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(String(30), default='buyer')
     organization_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -20,6 +21,12 @@ class User(Base):
     mfa_last_step: Mapped[int] = mapped_column(Integer, default=-1)
     email_verified_at: Mapped[object | None] = mapped_column(DateTime(timezone=True), nullable=True)
     session_version: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+
+
+class GoogleChallenge(Base):
+    __tablename__ = 'google_challenges'
+    nonce_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[object] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class AccountAction(Base):

@@ -18,8 +18,12 @@ import pk.phoneproof.app.data.AuthenticatedRequestScope
 /** Token rotation keeps the same identity; login, logout and a server change replace it. */
 internal data class ScreenSession(val generation:Long,val origin:String,val signedIn:Boolean) {
     fun requireCurrent(vm:InspectionViewModel) {
-        AuthenticatedRequestScope(generation,origin).requireSession(vm.api.vault.snapshot(),vm.api.baseUrl)
+        val current=vm.api.vault.snapshot()
+        if (!matches(current.generation,vm.api.baseUrl,current.tokens != null))
+            throw pk.phoneproof.app.data.SessionScopeChangedException()
     }
+    internal fun matches(currentGeneration:Long,currentOrigin:String,hasTokens:Boolean) =
+        currentGeneration==generation && currentOrigin==origin && hasTokens==signedIn
     fun api(context:Context)=Api(context,AuthenticatedRequestScope(generation,origin))
 }
 

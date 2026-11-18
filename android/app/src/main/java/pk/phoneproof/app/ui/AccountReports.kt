@@ -84,6 +84,7 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
             QuietCard {
                 Text(if(registering)"Create an account" else "Sign in",style=MaterialTheme.typography.titleLarge)
                 authError?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+                GoogleAccountButton(vm,session)
                 OutlinedTextField(email,{email=it},enabled=busy==null,label={Text("Email")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Email),modifier=Modifier.fillMaxWidth())
                 OutlinedTextField(password,{password=it},enabled=busy==null,label={Text("Password")},supportingText={Text("12-128 characters")},visualTransformation=PasswordVisualTransformation(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),modifier=Modifier.fillMaxWidth())
                 if(administratorSignIn&&!registering)OutlinedTextField(loginOtp,{loginOtp=it.filter { char -> char in '0'..'9' }.take(6)},enabled=busy==null,label={Text("Authenticator code")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.NumberPassword),visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
@@ -102,7 +103,12 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
             TextButton(enabled=busy==null,onClick={vm.action("Signing out") {
                 val token=vm.api.vault.read()?.optString("refresh_token")
                 try { if(token!=null)withContext(Dispatchers.IO) { api.call("auth/logout","POST",JSONObject().put("refresh_token",token)) } }
-                finally { if(vm.api.vault.snapshot().generation==session.generation)vm.api.vault.clear() }
+                finally {
+                    if(vm.api.vault.snapshot().generation==session.generation) {
+                        vm.api.vault.clear()
+                        clearGoogleSelection(context)
+                    }
+                }
             }}) { Text("Sign out") }
         }
         QuietCard { DetailRow("Connection",Uri.parse(session.origin).host?:"Set up server") { sheet="connection" } }

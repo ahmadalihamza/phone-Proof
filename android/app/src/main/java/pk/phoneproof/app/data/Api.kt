@@ -25,7 +25,7 @@ class Api(val context:Context,private val requestScope:AuthenticatedRequestScope
     private companion object {
         val refreshCoordinator=SessionRefreshCoordinator()
         val httpClient=OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build()
-        val authenticationClient=httpClient.newBuilder().callTimeout(20,TimeUnit.SECONDS).build()
+        val authenticationClient=httpClient.newBuilder().followRedirects(false).followSslRedirects(false).callTimeout(20,TimeUnit.SECONDS).build()
         val probeClient=httpClient.newBuilder().connectTimeout(5,TimeUnit.SECONDS).readTimeout(5,TimeUnit.SECONDS).callTimeout(8,TimeUnit.SECONDS).build()
         const val MAX_RESPONSE_BYTES=32*1024*1024
     }
@@ -104,7 +104,7 @@ class Api(val context:Context,private val requestScope:AuthenticatedRequestScope
     private fun redactedError(bytes:ByteArray):String {
         fun clean(value:Any?):Any? = when(value) {
             is JSONObject -> JSONObject().also { result -> value.keys().forEach { key ->
-                if(key.lowercase() !in setOf("input","ctx","password","access_token","refresh_token"))result.put(key,clean(value.opt(key)))
+                if(key.lowercase() !in setOf("input","ctx","password","id_token","access_token","refresh_token"))result.put(key,clean(value.opt(key)))
             } }
             is JSONArray -> JSONArray().also { result -> for(i in 0 until value.length())result.put(clean(value.opt(i))) }
             else -> value

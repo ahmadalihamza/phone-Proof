@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     app_env: str = 'development'
     database_url: str = 'sqlite:///./runtime/phoneproof.db'
     jwt_secret: str = ''
+    google_web_client_id: str = Field(default='', pattern=r'^$|^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$')
     public_report_base_url: str = 'http://localhost:8000'
     signing_key_path: str = './runtime/report-signing.pem'
     signing_key_version: str = 'v1'
