@@ -2,9 +2,15 @@
 
 ## Prepare
 
-1. Start the API with a migrated development database. Set `DEVELOPMENT_PAYMENTS=true` only in the isolated demonstration environment. Set `PUBLIC_REPORT_BASE_URL` to a URL reachable by the phone that will scan the final QR.
-2. In the backend directory, run `python -m app.provision_admin admin@example.com` and enrol its TOTP secret privately. Open `/admin` and `/shop` in separate browser profiles so each keeps its own session.
-3. Install the QA application and set the API address in Account → Connection. For USB use `adb reverse tcp:8000 tcp:8000` and `http://127.0.0.1:8000/api/v1/`. For two phones, give them both access to the same approved LAN staging address.
+For a USB demo on Windows, start the API and create the first administrator in a separate local state directory. Replace `ADB_SERIAL` with the device listed by `adb devices`. Omit `--provision-admin` on subsequent starts.
+
+```powershell
+.venv/Scripts/python.exe tools/run_demo_backend.py --serial ADB_SERIAL --state-dir runtime/platform-demo --sandbox-payments --provision-admin admin@example.com
+```
+
+1. For a manually hosted demo, start the API with a migrated development database. Set `DEVELOPMENT_PAYMENTS=true` only in the isolated demonstration environment. Set `PUBLIC_REPORT_BASE_URL` to a URL reachable by the phone that will scan the final QR.
+2. Enrol the administrator TOTP secret privately. For manual setup run `python -m app.provision_admin admin@example.com` from the backend directory. Open `/admin` and `/shop` in separate browser profiles so each keeps its own session.
+3. Install the QA application and set the API address in Account → Connection. Use the Android API address printed by the USB launcher. For manual USB setup on port 8000 use `adb reverse tcp:8000 tcp:8000` and `http://127.0.0.1:8000/api/v1/`. For two phones, give them both access to the same approved LAN staging address.
 4. Open the app and sign in. Use Google only in an environment and build registered for that OAuth client. Email/password accounts use the same shared backend.
 
 ## Present
