@@ -66,6 +66,25 @@ def account(sessions):
     return identity
 
 
+def test_concurrent_password_signup_reports_duplicate(postgres):
+    _,sessions=postgres
+    data=auth.Credentials(email=f'register-{uuid4().hex}@example.com',password='Postgres-fixture-2026')
+    gate=Barrier(2)
+
+    def register():
+        try:
+            with sessions.begin() as db:
+                gate.wait(timeout=5)
+                auth.register(data,db)
+            return 201
+        except HTTPException as error:
+            return error.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests=[pool.submit(register) for _ in range(2)]
+        assert sorted(request.result(timeout=20) for request in requests)==[201,409]
+
+
 def inspection(sessions, owner_id):
     definition = next(d for d in DEFINITIONS if d['weight'] > 0 and d['implementation'] == 'ENABLED'
                       and '{camera_id}' not in d['id'])

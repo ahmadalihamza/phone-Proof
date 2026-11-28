@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from .config import settings
 from .db import get_db, utcnow
 from .models import User, RefreshToken
@@ -89,7 +90,10 @@ def register(data: Credentials, db=Depends(get_db, scope='function')):
         raise HTTPException(409, 'Account already exists')
     user = User(email=email, password_hash=hasher.hash(data.password))
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        raise HTTPException(409, 'Account already exists') from None
     audit(db, user.id, 'ACCOUNT_CREATED')
     return issue(db, user)
 

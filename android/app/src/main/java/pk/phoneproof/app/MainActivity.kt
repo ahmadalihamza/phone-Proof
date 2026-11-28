@@ -193,7 +193,8 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
                         DropdownMenuItem({ Text("Retry uploads") }, { menu = false; vm.retrySync() }, enabled = busy == null)
                         DropdownMenuItem({ Text("Read device info") }, { menu = false; vm.runAutomatic() }, enabled = busy == null)
                         DropdownMenuItem({ Text("Pair scanner") }, { menu = false; pair() }, enabled = busy == null)
-                        DropdownMenuItem({ Text("Share with a shop") }, { menu=false;shopSharing=true }, enabled=busy==null && selected!=null)
+                        DropdownMenuItem({ Text("Share with a shop") }, { menu=false;shopSharing=true },
+                            enabled=busy==null && selected?.serverFinalized==false)
                         DropdownMenuItem({ Text("New inspection") }, { menu = false; vm.startInspection() }, enabled = busy == null)
                     }
                 }
