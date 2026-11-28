@@ -25,6 +25,7 @@ Implementation includes `app/shops.py`, `shop_models.py`, `credits.py`, `operati
 - The USB demo launcher started both dashboards against an isolated migrated database and enabled development payment settlement using the explicit sandbox flag. The demo instructions document the optional interactive TOTP provisioning step.
 - GitHub Actions passed on the initial integrated commit `f185976`. The next run hit HTTP 429 from Maven Central while retrieving Gradle dependencies. Local Android assembly and lint passed on the updated files.
 - A later Linux run failed a report QR test using OpenCV. The follow-up widened the actual PDF QR and its quiet zone and switched the PDF tests to ZXing. ZXing decoded 400 randomly generated verification URLs. The CI Android job now retries once on HTTP 429 and overlapping runs on a branch are cancelled.
+- GitHub Actions passed all four jobs on `0e76b93`. The final Android onboarding and privacy increment rebuilt and passed lint, the 101 JVM tests, and all five UI instrumentation tests on the TECNO. This included fullscreen touch/display exit, unconfirmed manual checks, ownership, navigation and offline draft recovery. Evidence is in `output/platform/{guide-build,ux-regression}.log`.
 
 ### Remaining release dependencies
 

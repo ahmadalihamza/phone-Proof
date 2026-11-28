@@ -104,7 +104,7 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
             QuietCard {
                 DetailRow("Notifications",enabled=busy==null) { sheet="notifications" }
                 DetailRow("Profile",enabled=busy==null) { sheet="profile" }
-                DetailRow("Help & privacy",enabled=busy==null) { sheet="support" }
+                DetailRow("Support",enabled=busy==null) { sheet="support" }
             }
             TextButton(enabled=busy==null,onClick={vm.action("Signing out") {
                 val token=vm.api.vault.read()?.optString("refresh_token")
@@ -117,14 +117,32 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
                 }
             }}) { Text("Sign out") }
         }
-        QuietCard { DetailRow("Connection",Uri.parse(session.origin).host?:"Set up server") { sheet="connection" } }
+        QuietCard {
+            DetailRow("Connection",Uri.parse(session.origin).host?:"Set up server") { sheet="connection" }
+            HorizontalDivider()
+            DetailRow("Privacy & permissions") { sheet="privacy" }
+        }
     }
     when(sheet) {
         "billing" -> DetailSheet("Billing & plans",{sheet=null}) { BillingPanel(vm) }
         "credits" -> DetailSheet("Report credits",{sheet=null}) { PlatformAccount(vm,session,"credits") }
         "notifications" -> DetailSheet("Notifications",{sheet=null}) { PlatformAccount(vm,session,"notifications") }
         "profile" -> DetailSheet("Profile",{sheet=null}) { PlatformAccount(vm,session,"profile") }
-        "support" -> DetailSheet("Help & privacy",{sheet=null}) { PlatformAccount(vm,session,"support") }
+        "support" -> DetailSheet("Support",{sheet=null}) { PlatformAccount(vm,session,"support") }
+        "privacy" -> DetailSheet("Privacy & permissions",{sheet=null}) {
+            listOf(
+                "Local storage" to "Inspections save to this phone as you go.",
+                "Camera & microphone" to "Used during the checks you open.",
+                "Shop sharing" to "You choose which inspection to share.",
+                "Public verification" to "Anyone with the report link can see its public summary."
+            ).forEach { (title,summary) ->
+                Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Text(title,style=MaterialTheme.typography.titleSmall)
+                    Text(summary,style=MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if(session.signedIn) TextButton(onClick={sheet="support"}) { Text("Account removal and support") }
+        }
         "security" -> DetailSheet("Account verification",{sheet=null}) { AccountSecurity(vm,true,session.origin,email,onPasswordReset={password="";loginOtp=""}) }
         "recovery" -> DetailSheet("Password recovery",{sheet=null}) { AccountSecurity(vm,false,session.origin,email,onPasswordReset={password="";loginOtp=""}) }
         "connection" -> DetailSheet("Connection",{sheet=null}) {

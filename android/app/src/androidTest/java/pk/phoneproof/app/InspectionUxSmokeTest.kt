@@ -48,7 +48,8 @@ class InspectionUxSmokeTest {
 
     @Before fun requireIsolatedSignedOutSession() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assumeTrue("UI tests only write fixtures in the isolated .verification package", context.packageName.endsWith(".verification"))
+        assumeTrue("UI tests require an isolated QA package",
+            context.packageName.endsWith(".verification") || context.packageName.endsWith(".platformqa"))
         check(!context.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) { "Unlock the physical phone before running UI acceptance." }
         compose.activityRule.scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         compose.runOnIdle { vm = ViewModelProvider(compose.activity)[InspectionViewModel::class.java] }
@@ -81,6 +82,21 @@ class InspectionUxSmokeTest {
         compose.onNodeWithText("Device info").assertDoesNotExist()
         assertConcisePrimaryCopy()
         saveScreenshot("home")
+    }
+
+    @Test fun firstInspectionGuideAndPrivacyWorkWhileSignedOut() {
+        assumeTrue("The first inspection guide requires an empty home",
+            runBlocking(Dispatchers.IO) { vm.db.dao().inspections().none(vm::canView) })
+        compose.onNodeWithText("How inspection works").performClick()
+        compose.onNodeWithText("Your first inspection").assertIsDisplayed()
+        compose.onNodeWithText("Device self-checks run first.").assertIsDisplayed()
+        compose.onNodeWithText("Close").performClick()
+        tab("Account").performClick()
+        compose.onNodeWithText("Privacy & permissions").performScrollTo().performClick()
+        compose.onNodeWithText("Shop sharing").assertIsDisplayed()
+        compose.onNodeWithText("Anyone with the report link can see its public summary.").assertExists()
+        compose.onNodeWithText("Close").performClick()
+        compose.onNodeWithText("Privacy & permissions").assertExists()
     }
 
     @Test fun localAndCloudViewsRespectOwnershipAndDiscardAccountFormDrafts() {

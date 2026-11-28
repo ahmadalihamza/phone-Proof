@@ -4,7 +4,7 @@ November 28, 2026. The platform branch starts at `6242ce0`. Each test uses an is
 
 | ID | Environment | Steps and observed result | Status |
 |---|---|---|---|
-| E01 | Android JDK 17/SDK 36, registry verifier | Build the QA variants, run JVM tests and compare every original definition hash. The inventory retains 376 definitions, 326 enabled templates and 61 weighted checks. | Verified |
+| E01 | Android JDK 17/SDK 36, registry verifier and TECNO CK6n | QA build, lint, 101 JVM tests and five on-device UI tests passed. The original definition hashes confirm 376 definitions, 326 enabled templates and 61 weighted checks. | Verified |
 | E02 | Prior QA device run | Google sign-in and cold start were observed November 19 using the registered QA package. Browser Google on a registered hosted origin and a Play-signed build remain release gates. | QA evidence |
 | E03 | Physical TECNO CK6n, Android 14 | App-private storage checksum completed. A real backend returned the observation and both dashboards rendered it. The 16 × 16 OpenGL ES readbacks matched and four samples were timed after warm-up. A complete physical condition inspection requires guided checks and a second phone. | Partial physical verification |
 | E04 | SQLite integration | Verified local sandbox order grants one individual credit. Repeated and concurrent issuance consumes at most one credit. | Verified with fixtures |

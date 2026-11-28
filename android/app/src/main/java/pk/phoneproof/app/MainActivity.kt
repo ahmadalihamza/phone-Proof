@@ -280,6 +280,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
 
 @Composable
 private fun InspectHome(inspections: List<LocalInspection>, busy: Boolean, onNew: () -> Unit, onSelect: (LocalInspection) -> Unit, onScanner: () -> Unit, onHistory: () -> Unit) {
+    var guide by rememberSaveable { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -296,6 +297,7 @@ private fun InspectHome(inspections: List<LocalInspection>, busy: Boolean, onNew
                     Text("Screen, cameras, sound & more", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Button(onClick = onNew, enabled = !busy, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("Start inspection", Modifier.weight(1f)); AppIcon(AppSymbol.Next) }
+                if(inspections.isEmpty()) TextButton(onClick = { guide = true }) { Text("How inspection works") }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     AppIcon(AppSymbol.Cloud, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Saved as you go. Works offline.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -318,6 +320,12 @@ private fun InspectHome(inspections: List<LocalInspection>, busy: Boolean, onNew
         } }
         if(inspections.isEmpty()) item { Text("Your inspections will appear here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(inspections.take(4), key = { it.id }) { i -> InspectionSummary(i) { onSelect(i) } }
+    }
+    if(guide) DetailSheet("Your first inspection",{ guide = false }) {
+        Text("Device self-checks run first.",style=MaterialTheme.typography.bodyMedium)
+        Text("Follow the guided checks for the screen, sound and controls.",style=MaterialTheme.typography.bodyMedium)
+        Text("Save a local report or sign in to share a verified report.",style=MaterialTheme.typography.bodyMedium)
+        Button(enabled=!busy,onClick={ guide=false;onNew() },modifier=Modifier.fillMaxWidth()) { Text("Start inspection") }
     }
 }
 
