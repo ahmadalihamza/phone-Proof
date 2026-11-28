@@ -24,6 +24,7 @@ Implementation includes `app/shops.py`, `shop_models.py`, `credits.py`, `operati
 - The final Platform QA APK and instrumentation APK assembled successfully. Android lint and 101 JVM tests passed. The updated TECNO CK6n (Android 14, API 34) run repeated the browser and Android workflow and reported `READBACK_MATCHED` for the offscreen graphics observation, with four timed samples. Final device evidence is under `output/platform/release-device/`. MinIO's first invocation exceeded its version check timeout while the build was running. The retry completed.
 - The USB demo launcher started both dashboards against an isolated migrated database and enabled development payment settlement using the explicit sandbox flag. The demo instructions document the optional interactive TOTP provisioning step.
 - GitHub Actions passed on the initial integrated commit `f185976`. The next run hit HTTP 429 from Maven Central while retrieving Gradle dependencies. Local Android assembly and lint passed on the updated files.
+- A later Linux run failed a report QR test using OpenCV. The follow-up widened the actual PDF QR and its quiet zone and switched the PDF tests to ZXing. ZXing decoded 400 randomly generated verification URLs. The CI Android job now retries once on HTTP 429 and overlapping runs on a branch are cancelled.
 
 ### Remaining release dependencies
 

@@ -2,6 +2,9 @@ name: PhoneProof checks
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   backend:
     runs-on: ubuntu-24.04
@@ -64,7 +67,17 @@ jobs:
           "$SDK_MANAGER" --version
           "$SDK_MANAGER" 'platforms;android-36' 'build-tools;35.0.0'
       - working-directory: android
-        run: gradle :app:assembleDebug :app:testDebugUnitTest :diagnostics:testDebugUnitTest :app:lintDebug
+        shell: bash
+        run: |
+          for attempt in 1 2; do
+            if gradle :app:assembleDebug :app:testDebugUnitTest :diagnostics:testDebugUnitTest :app:lintDebug 2>&1 | tee "$RUNNER_TEMP/phoneproof-gradle.log"; then
+              break
+            fi
+            if [[ "$attempt" == 2 ]] || ! grep -q 'Received status code 429' "$RUNNER_TEMP/phoneproof-gradle.log"; then
+              exit 1
+            fi
+            sleep 30
+          done
       - run: python tools/verify_android_artifacts.py
       - uses: actions/upload-artifact@v4
         with: {name: phoneproof-debug, path: android/app/build/outputs/apk/debug/*.apk}

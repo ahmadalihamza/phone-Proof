@@ -7,6 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 import pytest
 import numpy as np
+import zxingcpp
 from PIL import Image
 from sqlalchemy import select
 from pypdf import PdfReader
@@ -18,6 +19,15 @@ from app.reports import verify_signature,generate_pdf,canonical
 from app.billing import Usage,Subscription,Transaction
 
 API='/api/v1'
+
+
+def report_qr_links(reader):
+    links=[]
+    for page in reader.pages:
+        for item in page.images:
+            symbols=zxingcpp.read_barcodes(item.image.convert('L'),formats=zxingcpp.BarcodeFormat.QRCode)
+            links.extend(symbol.text for symbol in symbols)
+    return links
 
 def create(client,user):
     id=str(uuid.uuid4())
@@ -153,9 +163,7 @@ def test_complete_server_journey_pdf_signature_immutability_and_revocation(clien
     assert 'PhoneProof' in text
     assert report['hash'] in text
     assert 'Single touch' in text
-    import cv2
-    qr_values=[cv2.QRCodeDetector().detectAndDecode(np.array(item.image.convert('RGB')))[0]
-               for page in reader.pages for item in page.images]
+    qr_values=report_qr_links(reader)
     assert any(value.endswith('/r/'+token) for value in qr_values)
     out=Path(__file__).resolve().parents[2]/'output/pdf'
     out.mkdir(parents=True,exist_ok=True);(out/'test-fixture-report.pdf').write_bytes(pdf.content)

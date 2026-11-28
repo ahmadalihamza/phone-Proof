@@ -227,11 +227,16 @@ def generate_pdf(report,revoked=False,superseded=False):
     flow.append(para('Cosmetic observations','Heading2'))
     flow += [para(f['severity']+' '+f['defect'].replace('_',' ')+' ('+f['source']+')') for f in p['cosmetic']['findings']]
     if not p['cosmetic']['findings']:flow.append(para('No defects annotated in the signed review. AI status: '+p['cosmetic']['ai_status']))
-    qr=io.BytesIO();qrcode.make(settings.public_report_base_url.rstrip('/')+'/r/'+report.public_token).save(qr,format='PNG');qr.seek(0)
-    verification=Table([[Image(qr,width=90,height=90),[
+    qr=io.BytesIO()
+    symbol=qrcode.QRCode(box_size=7,border=5,error_correction=qrcode.constants.ERROR_CORRECT_M)
+    symbol.add_data(settings.public_report_base_url.rstrip('/')+'/r/'+report.public_token)
+    symbol.make()
+    symbol.make_image().save(qr,format='PNG')
+    qr.seek(0)
+    verification=Table([[Image(qr,width=108,height=108),[
         para('SHA-256: '+report.hash,'SmallText'),
         para('Ed25519 signature: '+report.signature,'SmallText'),
-        para('Signing key version: '+report.key_version,'SmallText')]]],colWidths=[110,413])
+        para('Signing key version: '+report.key_version,'SmallText')]]],colWidths=[124,399])
     verification.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),0)]))
     flow.append(KeepTogether([Spacer(1,12),para('Verify this report','Heading2'),verification,Spacer(1,8),para(p['disclaimer'],'SmallText')]))
     def footer(canvas,doc):
@@ -264,7 +269,7 @@ def deliver_pdf(report_id):
         report=db.scalar(select(Report).where(Report.id==report_id).with_for_update())
         revoked=bool(db.get(Revocation,report_id))
         superseded=bool(db.get(ReportSupersession,report_id))
-        key=hashlib.sha256(canonical([2,report.hash,revoked,superseded,settings.public_report_base_url,
+        key=hashlib.sha256(canonical([3,report.hash,revoked,superseded,settings.public_report_base_url,
                                      settings.condition_min_coverage]).encode()).hexdigest()
         delivery=db.get(PdfDelivery,report_id)
         if delivery and delivery.cache_key==key and delivery.status=='READY':

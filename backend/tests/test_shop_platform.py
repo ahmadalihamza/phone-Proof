@@ -2,15 +2,13 @@ from datetime import timedelta
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
-import cv2
-import numpy as np
 from pypdf import PdfReader
 from sqlalchemy import select
 from app.db import SessionLocal,utcnow
 from app.models import PdfDelivery, User
 from app.shop_models import ShopSession
 from app.config import settings
-from .test_platform import API,create,batch,results_for
+from .test_platform import API,create,batch,report_qr_links,results_for
 
 
 def account(client,label,admin=False):
@@ -95,14 +93,8 @@ def test_shop_end_to_end(client,user,monkeypatch):
     monkeypatch.setattr(reports,'generate_pdf',render)
     pdf=client.get(API+path+'/pdf',headers=owner)
     assert pdf.content.startswith(b'%PDF')
-    links=[]
     reader=PdfReader(BytesIO(pdf.content))
-    for page in reader.pages:
-        for image in page.images:
-            pixels=cv2.imdecode(np.frombuffer(image.data,np.uint8),cv2.IMREAD_GRAYSCALE)
-            url,_,_=cv2.QRCodeDetector().detectAndDecode(pixels)
-            if url: links.append(url)
-    assert links==[report['verification_url']]
+    assert report_qr_links(reader)==[report['verification_url']]
     assert client.get(API+path+'/pdf',headers=owner).content==pdf.content
     assert client.get(API+path+'/pdf',headers=other).status_code==404
     assert client.get(wallet,headers=owner).json()['balance']==99
