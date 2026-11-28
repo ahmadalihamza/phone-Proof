@@ -26,7 +26,9 @@ class AuthBackendAcceptanceTest {
     @Test fun realBackendJourney()=runBlocking {
         val configuredOrigin=args.getString("phoneproof_test_origin")
         assumeTrue("Use tools/verify_android_backend.py for the live backend test.",configuredOrigin!=null)
-        check(context.packageName.endsWith(".verification")) { "Authentication acceptance requires the isolated verification application." }
+        check(context.packageName.endsWith(".verification") || context.packageName.endsWith(".platformqa"))
+        val shopCode=args.getString("shop_code")
+        if(shopCode!=null) check(context.packageName.endsWith(".platformqa"))
         val origin=requireNotNull(configuredOrigin)
         val uri=URI(origin)
         check(uri.scheme=="http"&&uri.host=="127.0.0.1"&&uri.port in 1024..65535&&uri.path=="/api/v1/"&&uri.userInfo==null&&uri.query==null&&uri.fragment==null) { "Only an explicit loopback backend is allowed." }
@@ -106,6 +108,22 @@ class AuthBackendAcceptanceTest {
         assertEquals(1,rows.length())
         assertEquals("storage.checksum",rows.getJSONObject(0).getString("check_id"))
         assertEquals(observation.evidence.getValue("advanced_v1"), rows.getJSONObject(0).getJSONObject("evidence").getString("advanced_v1"))
+        if(shopCode!=null) {
+            val invitation=JSONObject().put("code",shopCode)
+            val preview=JSONObject(api.call("shop-pairing/preview","POST",invitation))
+            assertEquals("Platform acceptance shop",preview.getString("shop"))
+            val accepted=JSONObject(api.call("shop-pairing/consent","POST",
+                invitation.put("consent",true).put("inspection_id",id)))
+            assertEquals(id,accepted.getString("inspection_id"))
+            val abi=definitions.single { it.id=="system.abis" }
+            val graphics=DiagnosticsEngine(context).execute(abi,profile)
+            val fields=JSONObject(graphics.evidence.getValue("advanced_v1"))
+            val gpuStatus=fields.getString("gpu_probe_status")
+            if(gpuStatus=="READBACK_MATCHED") assertEquals(4,fields.getInt("gpu_timed_frames"))
+            InstrumentationRegistry.getInstrumentation().sendStatus(2,android.os.Bundle().apply {
+                putString("graphics_observation",gpuStatus)
+            })
+        }
         val analysis = JSONObject(api.call("inspections/$id/analysis"))
         assertEquals(1, analysis.getInt("policy_version"))
         val summary = LocalReportRepository(context, db).save(id)

@@ -16,7 +16,8 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy import text
 from .config import settings
-from .db import engine, SessionLocal
+from .db import begin_write, engine, SessionLocal
+from . import shops, credits, operations, portals
 from . import auth, google_auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
 from .readiness import dependency_status, ReadinessDatabase
 
@@ -25,14 +26,18 @@ logging.basicConfig(level=logging.INFO,format='%(message)s')
 rate_events=defaultdict(deque);rate_lock=Lock()
 RATE_SCRIPT="local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],120) end; return n"
 PROBE_PATHS={'/live','/ready','/health','/api/v1/health'}
-AUTH_READ_PATHS={'/api/v1/auth/me','/api/v1/auth/capabilities'}
+AUTH_READ_PATHS={'/api/v1/auth/me','/api/v1/auth/capabilities','/web/auth/options'}
 
 
 @asynccontextmanager
 async def lifespan(app):
     # Migrations are explicit, including development. Startup never silently changes schema.
-    with SessionLocal() as db:
-        db.execute(text('SELECT 1'));billing.seed_plans(db);db.commit()
+    with SessionLocal.begin() as db:
+        begin_write(db)
+        if engine.dialect.name=='postgresql':
+            db.execute(text("SELECT pg_advisory_xact_lock(hashtext('phoneproof.catalog.seed'))"))
+        billing.seed_plans(db)
+        credits.seed_offers(db)
     reports.signing_key()
     database_probe=ReadinessDatabase(settings.database_url,settings.readiness_timeout_seconds)
     # Create each pool inside its serving event loop; TestClient lifespans get a
@@ -56,16 +61,17 @@ async def lifespan(app):
 app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if settings.app_env!='production' else None)
 if settings.app_env=='production':
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(',') if host.strip()])
-for router in (auth.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router):
+for router in (auth.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
     app.include_router(router,prefix='/api/v1')
 app.include_router(reports.public_router)
 app.include_router(admin.router)
 app.include_router(admin.page_router)
+app.include_router(portals.router)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, error: RequestValidationError):
-    if request.url.path.startswith('/api/v1/auth/'):
+    if request.url.path.startswith(('/api/v1/auth/','/web/auth/')):
         # Validation errors can contain submitted passwords, codes and Google ID tokens.
         fields = [{key: item[key] for key in ('loc', 'msg', 'type')} for item in error.errors()]
         return JSONResponse({'detail': fields}, status_code=422)
@@ -75,12 +81,16 @@ async def validation_error(request: Request, error: RequestValidationError):
 @app.middleware('http')
 async def guard(request:Request,call_next):
     request_id=str(uuid.uuid4());started=time.monotonic()
+    if request.method not in {'GET','HEAD','OPTIONS'} and (request.url.path.startswith('/web/auth/') or 'pp_web' in request.cookies):
+        origin=request.headers.get('origin','')
+        if origin!=str(request.base_url).rstrip('/') or request.headers.get('x-phoneproof-request')!='dashboard':
+            return JSONResponse({'detail':'Same-origin dashboard request required'},status_code=403)
     length=request.headers.get('content-length')
     if request.method=='POST' and request.url.path.endswith('/images') and length is None:
         return JSONResponse({'detail':'Content-Length required for bounded image upload'},status_code=411)
     if length and (not length.isdigit() or int(length)>13*1024*1024):
         return JSONResponse({'detail':'Request too large'},status_code=413)
-    auth_route=request.url.path.startswith('/api/v1/auth/') and request.url.path not in AUTH_READ_PATHS
+    auth_route=request.url.path.startswith(('/api/v1/auth/','/api/v1/shop-pairing/','/web/auth/')) and request.url.path not in AUTH_READ_PATHS
     ip=request.client.host if request.client else 'unknown' # Trust proxy headers only with explicit uvicorn forwarded allowlist.
     bucket=hashlib.sha256((ip+('auth' if auth_route else 'api')).encode()).hexdigest()
     limit=20 if auth_route else 300

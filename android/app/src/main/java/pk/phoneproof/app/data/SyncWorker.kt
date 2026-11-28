@@ -93,13 +93,18 @@ class SyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(contex
                         val remote=JSONObject(api.call("inspections/${item.id}"))
                         if(remote.optString("status")=="FINALIZED") {
                             item=item.copy(serverFinalized=true);dao.update(item)
-                            val cloud=JSONArray(api.call("reports"))
-                            for(index in 0 until cloud.length()) {
-                                val report=cloud.getJSONObject(index)
-                                if(report.optString("inspection_id")==item.id) {
-                                    dao.markFinalized(item.id,report.getString("id"),report.getString("verification_url"))
-                                    LocalReportRepository(context,db).cacheCloud(item.id,report.toString());break
-                                }
+                            val report=try {
+                                JSONObject(api.call("inspections/${item.id}/report"))
+                            } catch(e:ApiException) {
+                                if(e.status!=404)throw e
+                                // Compatibility with servers that predate the owner-scoped report lookup.
+                                val cloud=JSONArray(api.call("reports"))
+                                (0 until cloud.length()).asSequence().map { cloud.getJSONObject(it) }
+                                    .firstOrNull { it.optString("inspection_id")==item.id }
+                            }
+                            if(report!=null) {
+                                dao.markFinalized(item.id,report.getString("id"),report.getString("verification_url"))
+                                LocalReportRepository(context,db).cacheCloud(item.id,report.toString())
                             }
                         }
                         while(true) {

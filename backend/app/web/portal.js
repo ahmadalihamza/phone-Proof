@@ -1,0 +1,109 @@
+import {byId, el, request, button, link, panel, group, field, form, dialog, close, handle, notice} from "./portal-ui.js";
+import {shopPages, renderShop} from "./portal-shop.js";
+import {adminPages, renderAdmin} from "./portal-admin.js";
+
+const admin=location.pathname==="/admin", area=admin?"Administrator":"Shopkeeper";
+let identity=null, shop=null, generation=0, googleLibrary;
+byId("workspace").textContent=area+" dashboard";
+byId("close-dialog").onclick=close;
+byId("logout").onclick=handle(async()=>{
+  await request("/web/auth/logout",{});
+  identity=null;shop=null;location.hash="";await start();notice("Signed out.");
+});
+function title(value) {
+  byId("title").textContent=value;document.title=value+" · PhoneProof "+area;
+}
+function showSignedOut() {
+  byId("session").hidden=true;byId("identity").textContent="";
+  byId("nav").replaceChildren();byId("actions").replaceChildren();
+}
+function loadGoogle() {
+  if(!googleLibrary)googleLibrary=new Promise((resolve,reject)=>{
+    const script=document.createElement("script");script.src="https://accounts.google.com/gsi/client";script.async=true;
+    script.onload=resolve;script.onerror=()=>{googleLibrary=null;script.remove();reject(Error("Google sign-in could not load."));};
+    document.head.append(script);
+  });
+  return googleLibrary;
+}
+async function googleButton(host, turn) {
+  const [challenge]=await Promise.all([request("auth/google/challenge",{}),loadGoogle()]);
+  if(turn!==generation || !host.isConnected)return;
+  const receive=handle(async ({credential})=>{
+    try {await request("/web/auth/shop/google",{id_token:credential});await start();}
+    catch(error) {
+      if(error.detail?.reason!=="google_link_password_required")throw error;
+      dialog("Link Google to your account",form([field("password","PhoneProof password",{type:"password",minLength:12,autocomplete:"current-password"})],"Link and sign in",async d=>{
+        await request("/web/auth/shop/google",{id_token:credential,password:d.password});close();await start();
+      }));
+    }
+  });
+  google.accounts.id.initialize({client_id:challenge.client_id,nonce:challenge.nonce,callback:res=>receive({credential:res.credential,preventDefault:()=>{}})});
+  google.accounts.id.renderButton(host,{theme:"outline",size:"large",text:"continue_with"});
+}
+async function login(register=false) {
+  const turn=++generation;showSignedOut();notice();
+  byId("context").textContent=area+" workspace";title(register?"Create shop account":"Sign in");
+  const fields=[field("email","Email",{type:"email",autocomplete:"username"}),field("password","Password",{type:"password",minLength:12,maxLength:128,autocomplete:register?"new-password":"current-password"})];
+  if(admin)fields.push(field("otp","Authenticator code",{required:false,inputMode:"numeric",pattern:"[0-9]{6}",autocomplete:"one-time-code"}));
+  const f=form(fields,register?"Create account":"Sign in",async data=>{
+    if(!data.otp) delete data.otp;
+    await request("/web/auth/"+(admin?"admin/password":register?"shop/register":"shop/password"),data);await start();
+  },"signin");
+  if(!admin)f.append(button(register?"Use existing account":"Create shop account",()=>login(!register)));
+  const root=byId("content");root.replaceChildren(f);root.setAttribute("aria-busy","false");
+  const cap=await request("auth/capabilities");
+  if(turn!==generation)return;
+  if(!register && cap.email_recovery_available)f.append(button("Reset password",()=>dialog("Reset password",form([field("email","Account email",{type:"email"})],"Send reset code",async d=>{
+    await request("auth/recovery/request",d);
+    const fields=[field("token","Reset code"),field("password","New password",{type:"password",minLength:12,maxLength:128})];
+    if(admin)fields.push(field("otp","Authenticator code",{pattern:"[0-9]{6}"}));
+    dialog("Choose a new password",form(fields,"Save password",async body=>{await request("auth/recovery/complete",body);close();notice("Password changed. Sign in again.");}));
+  }))));
+  if(!admin && cap.google_sign_in_available && (await request("/web/auth/options")).google_enabled) {
+    const host=el("div");host.id="login-google";f.append(host);
+    await googleButton(host,turn);
+  }
+}
+function pages() {
+  if(admin)return adminPages;
+  if(shop?.status==="APPROVED")return shopPages;
+  return {overview:"Shop application",profile:"Profile",support:"Support"};
+}
+async function render() {
+  if(!identity)return;
+  const turn=++generation, all=pages(), key=location.hash.slice(1);
+  const page=Object.hasOwn(all,key)?key:"overview";
+  const nav=byId("nav");
+  nav.replaceChildren(...Object.entries(all).map(([k,v])=>{
+    const a=link(v,"#"+k);if(k===page)a.setAttribute("aria-current","page");return a;
+  }));
+  const root=byId("content"), view=el("div");
+  title(all[page]);byId("context").textContent=admin?"Platform administration":shop?.name || "Shop workspace";
+  byId("actions").replaceChildren();
+  if(!admin && page==="overview" && shop?.status==="APPROVED")byId("actions").append(link("New inspection","#invite","button"));
+  root.replaceChildren(el("span","Loading…","muted"));root.setAttribute("aria-busy","true");
+  try {
+    if(admin)await renderAdmin(page,view);else await renderShop(page,view,identity,shop);
+    if(turn===generation)root.replaceChildren(view);
+  } catch(error) {
+    if(turn!==generation)return;
+    if(error.status===401){identity=null;await login();notice("Your session expired. Sign in again.",true);return;}
+    root.replaceChildren(panel("Couldn’t load this view",el("p",error.message),button("Try again",start)));
+  } finally {if(turn===generation)root.setAttribute("aria-busy","false");}
+}
+async function start() {
+  const turn=++generation;
+  try { identity=await request("auth/me"); }
+  catch(error) {if(error.status===401){identity=null;return login();}throw error;}
+  if(turn!==generation)return;
+  byId("session").hidden=false;byId("identity").textContent=identity.display_name || identity.email;
+  if(admin && identity.role!=="system_admin") {
+    byId("nav").replaceChildren();byId("actions").replaceChildren();title("Administrator access required");
+    byId("content").replaceChildren(link("Open shop dashboard","/shop","button"));byId("content").setAttribute("aria-busy","false");return;
+  }
+  if(!admin)shop=(await request("shop/profile")).shop;
+  if(turn===generation)await render();
+}
+window.portalRefresh=render;window.portalStart=start;
+window.addEventListener("hashchange",handle(async()=>{close();notice();await render();}));
+start().catch(error=>{byId("content").setAttribute("aria-busy","false");notice(error.message,true);byId("actions").replaceChildren(button("Try again",start));});

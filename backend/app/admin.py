@@ -1,5 +1,5 @@
 from datetime import datetime
-from fastapi import APIRouter,Depends,HTTPException
+from fastapi import APIRouter,Depends,HTTPException,Query
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select,func
 from pydantic import Field
@@ -24,8 +24,8 @@ def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
             'development_payment_total_is_not_revenue':True}
 
 @router.get('/users')
-def users(q:str='',user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    return [{'id':u.id,'email':u.email,'role':u.role,'created_at':u.created_at} for u in db.scalars(select(User).where(User.email.contains(q[:100],autoescape=True)).limit(100))]
+def users(q:str='',offset:int=0,user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    return [{'id':u.id,'email':u.email,'role':u.role,'suspended':bool(u.suspended),'created_at':u.created_at} for u in db.scalars(select(User).where(User.email.contains(q[:100],autoescape=True)).order_by(User.email).offset(max(0,offset)).limit(100))]
 
 @router.get('/billing')
 def billing(user=Depends(require_admin),db=Depends(get_db, scope='function')):
@@ -35,8 +35,9 @@ def billing(user=Depends(require_admin),db=Depends(get_db, scope='function')):
             'subscriptions':[{'id':s.id,'user_id':s.user_id,'plan_id':s.plan_id,'status':s.status,'expires':s.current_period_end} for s in db.scalars(select(Subscription).limit(200))]}
 
 @router.get('/audit')
-def audit_events(user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    return [{'id':a.id,'event':a.event,'actor_id':a.actor_id,'inspection_id':a.inspection_id,'created_at':a.created_at,'data':a.data} for a in db.scalars(select(Audit).order_by(Audit.created_at.desc()).limit(200))]
+def audit_events(q:str='',offset:int=Query(0,ge=0),limit:int=Query(200,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    query=select(Audit).where(Audit.event.icontains(q[:100],autoescape=True)).order_by(Audit.created_at.desc(),Audit.id)
+    return [{'id':a.id,'event':a.event,'actor_id':a.actor_id,'inspection_id':a.inspection_id,'created_at':a.created_at,'data':a.data} for a in db.scalars(query.offset(offset).limit(limit))]
 
 class PromoConfig(Strict):
     code:str=Field(pattern=r'^[A-Z0-9_-]{3,40}$')
@@ -53,7 +54,7 @@ def promotion(data:PromoConfig,user=Depends(require_admin),db=Depends(get_db, sc
     audit(db,user.id,'PROMOTION_CONFIGURED',data={'code':p.code})
     return {'code':p.code}
 
-@page_router.get('/admin',response_class=HTMLResponse)
+@page_router.get('/admin/tools',response_class=HTMLResponse)
 def admin_page():
     # Tokens stay in memory and are discarded on reload. Every endpoint independently enforces RBAC/MFA.
     return HTMLResponse('''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PhoneProof administration</title>
@@ -66,7 +67,7 @@ def admin_page():
 <section><h2>Review a refund</h2><p>Development settlements only until a real provider adapter is installed.</p><input id="refundid" placeholder="Refund UUID"><button id="refund">Approve refund</button><input id="refundreason" placeholder="Reason for rejection"><button id="rejectrefund">Reject refund</button></section></div>
 <script>
 let token=null;const $=id=>document.getElementById(id);const notice=t=>{$('notice').textContent=t};
-async function call(path,body){let response=await fetch('/api/v1/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',...(token?{'Authorization':'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});let data=await response.json();if(!response.ok)throw Error(JSON.stringify(data.detail||data));return data}
+async function call(path,body){let response=await fetch('/api/v1/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json','X-PhoneProof-Request':'dashboard',...(token?{'Authorization':'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});let data=await response.json();if(!response.ok)throw Error(JSON.stringify(data.detail||data));return data}
 function action(fn){return async e=>{e.preventDefault();try{await fn();}catch(err){notice(err.message)}}}
 $('login').onsubmit=action(async()=>{let body={email:$('email').value,password:$('password').value};if($('otp').value)body.otp=$('otp').value;let data=await call('auth/login',body);token=data.access_token;await call('admin/overview');$('panel').hidden=false;$('password').value='';$('otp').value='';notice('Signed in. Access expires in fifteen minutes.');});
 $('logout').onclick=()=>{token=null;$('panel').hidden=true;notice('Signed out');};

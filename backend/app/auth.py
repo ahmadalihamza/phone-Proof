@@ -6,7 +6,7 @@ from typing import Annotated
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field, ConfigDict
 from sqlalchemy import select, update
@@ -41,6 +41,7 @@ def as_utc(value):
 
 
 def issue(db, user, family=None, mfa=False):
+    if user.suspended: raise HTTPException(403,'Account suspended')
     now = utcnow()
     token = secrets.token_urlsafe(48)
     db.add(RefreshToken(token_hash=digest(token), user_id=user.id, family=family or str(uuid.uuid4()), expires_at=now + timedelta(days=30),mfa=int(mfa)))
@@ -48,15 +49,23 @@ def issue(db, user, family=None, mfa=False):
     return {'access_token': access, 'refresh_token': token, 'token_type': 'bearer', 'expires_in': 900}
 
 
-def current_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], db=Depends(get_db, scope='function')):
+def current_user(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], db=Depends(get_db, scope='function')):
     try:
+        if credentials is None and (cookie := request.cookies.get('pp_web')):
+            record=db.get(RefreshToken,digest(cookie))
+            if not record or record.used or record.revoked or as_utc(record.expires_at)<=utcnow():
+                raise ValueError()
+            user=db.get(User,record.user_id)
+            if not user or user.suspended or (user.role=='system_admin' and (user.mfa_secret or settings.app_env=='production') and not record.mfa):
+                raise ValueError()
+            return user
         if credentials is None:
             raise ValueError()
         claims = jwt.decode(credentials.credentials, settings.jwt_secret, algorithms=['HS256'], audience='phoneproof-app', issuer='phoneproof', options={'require': ['exp', 'iat', 'sub']})
         if claims.get('type') != 'access':
             raise ValueError()
         user = db.get(User, claims['sub'])
-        if not user:
+        if not user or user.suspended:
             raise ValueError()
         if claims.get('session_version',0) != user.session_version:
             raise ValueError()
@@ -111,7 +120,7 @@ def login(data: Credentials, db=Depends(get_db, scope='function')):
 
 @router.post('/refresh')
 def refresh(data: RefreshInput, db=Depends(get_db, scope='function')):
-    token = db.get(RefreshToken, digest(data.refresh_token))
+    token = None if data.refresh_token.startswith('web.') else db.get(RefreshToken, digest(data.refresh_token))
     if not token:
         raise HTTPException(401, 'Refresh token expired or revoked')
     # Password reset and login lock the account first. Taking the same lock here
@@ -146,4 +155,5 @@ def logout(data: RefreshInput, user=Depends(current_user), db=Depends(get_db, sc
 
 @router.get('/me')
 def me(user=Depends(current_user)):
-    return {'id': user.id, 'email': user.email, 'role': user.role, 'email_verified':user.email_verified_at is not None}
+    return {'id': user.id, 'email': user.email, 'role': user.role, 'email_verified':user.email_verified_at is not None,
+            'display_name':user.display_name}

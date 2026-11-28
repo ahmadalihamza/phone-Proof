@@ -17,6 +17,15 @@ jobs:
         run: ruff check app tests && pytest -q && alembic upgrade head && alembic check
       - run: python tools/smoke_backend.py
       - run: docker build -f backend/Dockerfile .
+  dashboards:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip, cache-dependency-path: backend/requirements-dev.txt}
+      - run: pip install -c backend/requirements-tested.txt -r backend/requirements-dev.txt playwright==1.65.2
+      - run: python -m playwright install --with-deps chromium
+      - run: python tools/verify_android_backend.py --browser-only --browser-channel chromium --output output/platform/ci
   backend-postgresql:
     runs-on: ubuntu-24.04
     services:

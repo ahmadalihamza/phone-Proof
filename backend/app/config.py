@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     s3_secret_key: str = ''
     model_manifest: str = ''
     trial_enabled: bool = True
+    google_browser_origins: str = ''
+    condition_min_coverage: int = Field(default=70,ge=0,le=100)
     trial_report_limit: int = 1
     trial_duration_days: int = 14
     development_payments: bool = False

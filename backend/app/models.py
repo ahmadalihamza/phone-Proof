@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import String, Text, Integer, DateTime, ForeignKey, JSON, UniqueConstraint, event
+from sqlalchemy import String, Text, Integer, DateTime, ForeignKey, JSON, LargeBinary, UniqueConstraint, event
 from sqlalchemy.orm import Mapped, mapped_column
 from .db import Base, utcnow
 
@@ -13,6 +13,8 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     email: Mapped[str] = mapped_column(String(254), unique=True)
     google_subject: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
+    suspended: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    display_name: Mapped[str | None] = mapped_column(String(80))
     password_hash: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(String(30), default='buyer')
     organization_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -115,6 +117,23 @@ class Revocation(Base):
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ReportSupersession(Base):
+    __tablename__ = 'report_supersessions'
+    report_id: Mapped[str] = mapped_column(ForeignKey('reports.id'), primary_key=True)
+    replacement_id: Mapped[str] = mapped_column(ForeignKey('reports.id'), unique=True)
+    reason: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[object] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PdfDelivery(Base):
+    __tablename__ = 'report_pdf_delivery'
+    report_id: Mapped[str] = mapped_column(ForeignKey('reports.id'), primary_key=True)
+    cache_key: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    content: Mapped[bytes | None] = mapped_column(LargeBinary)
+    attempted_at: Mapped[object] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Audit(Base):
     __tablename__ = 'audit_events'
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -129,6 +148,6 @@ def immutable(mapper, connection, target):
     raise ValueError('Append-only record cannot be edited or deleted')
 
 
-for model in (Result, Report, Audit, Revocation):
+for model in (Result, Report, Audit, Revocation, ReportSupersession):
     event.listen(model, 'before_update', immutable)
     event.listen(model, 'before_delete', immutable)

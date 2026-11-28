@@ -33,7 +33,13 @@ def create_checkout(db, user, data, renewal_of=None):
     plan = db.get(Plan, data.plan_id)
     if not plan or not plan.active:
         raise HTTPException(422, 'Plan unavailable')
-    if not plan.period_days and not inspection_id:
+    from .shop_models import CreditOffer
+    from .credits import wallet_for
+    offer = db.get(CreditOffer, plan.id)
+    wallet_key = wallet_for(db, user, offer.audience) if offer else None
+    if offer and inspection_id:
+        raise HTTPException(422, 'Credit packages belong to a wallet')
+    if not offer and not plan.period_days and not inspection_id:
         raise HTTPException(422, 'Report purchase requires an inspection')
     if plan.period_days and inspection_id:
         raise HTTPException(422, 'Subscription purchase cannot be bound to one inspection')
@@ -53,8 +59,10 @@ def create_checkout(db, user, data, renewal_of=None):
     snapshot = {'version': 1, 'id': plan.id, 'name': plan.name, 'price': str(plan.price),
                 'currency': plan.currency, 'report_limit': plan.report_limit,
                 'period_days': plan.period_days, 'renewal_of': renewal_of}
+    if offer:
+        snapshot.update(wallet=wallet_key, audience=offer.audience, amount_minor=int(plan.price*100))
     transaction = Transaction(user_id=user.id, idempotency_key=data.idempotency_key,
-        kind='SUBSCRIPTION_PURCHASE' if plan.period_days else 'REPORT_PURCHASE',
+        kind='CREDIT_PURCHASE' if offer else 'SUBSCRIPTION_PURCHASE' if plan.period_days else 'REPORT_PURCHASE',
         plan_id=plan.id, inspection_id=inspection_id, amount=plan.price, currency=plan.currency,
         provider=data.provider, plan_snapshot=snapshot, fulfillment_status='PENDING')
     db.add(transaction)
@@ -135,6 +143,9 @@ def fulfill(db, transaction):
         # Old rows lack a terms snapshot. Current mutable plan values cannot
         # establish what the customer bought at the historical checkout.
         transaction.fulfillment_status = 'REVIEW_REQUIRED'
+    elif transaction.kind == 'CREDIT_PURCHASE':
+        from .credits import post_purchase
+        post_purchase(db, transaction)
     elif transaction.kind == 'SUBSCRIPTION_PURCHASE':
         if subscription(db, user):
             transaction.fulfillment_status = 'REVIEW_REQUIRED'
@@ -193,7 +204,7 @@ def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=No
     if (observation.reference != attempt.provider_reference or observation.transaction_id != transaction.id
             or not isinstance(observation.amount, Decimal) or not observation.amount.is_finite()
             or observation.amount != transaction.amount or observation.currency != transaction.currency
-            or not isinstance(observation.status, str) or observation.status not in {'PAID', 'FAILED', 'EXPIRED', 'PENDING'}):
+            or not isinstance(observation.status, str) or observation.status not in {'PAID', 'FAILED', 'EXPIRED', 'PENDING', 'CANCELLED'}):
         attempt.last_error = 'SETTLEMENT_MISMATCH'
         audit(db, transaction.user_id, 'PAYMENT_SETTLEMENT_REJECTED', transaction.inspection_id,
               {'transaction_id': transaction.id})
@@ -268,6 +279,9 @@ def settle_refund(db, refund, transaction, actor_id):
         raise HTTPException(409, 'Subscription linkage requires administrative review before refund settlement')
     adapter = get_provider(transaction.provider, db)
     try:
+        if transaction.kind == 'CREDIT_PURCHASE':
+            from .credits import refund_credits
+            refund_credits(db, transaction)
         reference = adapter.refund_payment(transaction.provider_reference, refund.amount, transaction.currency, refund.id)
         if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
             raise ProviderUnavailable('Refund settlement not confirmed')

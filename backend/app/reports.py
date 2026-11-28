@@ -3,6 +3,7 @@ import hashlib
 import html
 import io
 import json
+import logging
 import secrets
 import copy
 from pathlib import Path
@@ -13,8 +14,8 @@ from sqlalchemy import select
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives import serialization
 from cryptography.exceptions import InvalidSignature
-from .db import get_db, utcnow
-from .models import Report, Revocation, uid
+from .db import SessionLocal, begin_write, get_db, utcnow
+from .models import Inspection, PdfDelivery, Report, ReportSupersession, Revocation, uid
 from .auth import current_user, require_admin
 from .inspections import owned, latest, Strict
 from .registry import score
@@ -28,6 +29,7 @@ from pydantic import Field
 
 router=APIRouter(tags=['Reports'])
 public_router=APIRouter()
+logger=logging.getLogger(__name__)
 
 
 def signing_key():
@@ -63,7 +65,17 @@ def verify_signature(report):
 def report_info(report,revoked=False):
     return {'id':report.id,'inspection_id':report.inspection_id,'public_token':report.public_token,'verification_url':settings.public_report_base_url.rstrip('/')+'/r/'+report.public_token,
             'status':'REVOKED' if revoked else 'VALID' if verify_signature(report) else 'INVALID_SIGNATURE',
+            'condition_min_coverage':settings.condition_min_coverage,
             'hash':report.hash,'signature':report.signature,'public_key':report.public_key,'key_version':report.key_version,'payload':report.payload}
+
+
+def report_state(db, report):
+    info=report_info(report,bool(db.get(Revocation,report.id)))
+    next_version=db.get(ReportSupersession,report.id)
+    if next_version and info['status']=='VALID':
+        info['status']='SUPERSEDED'
+        info['replacement_id']=next_version.replacement_id
+    return info
 
 
 @router.post('/inspections/{inspection_id}/finalize')
@@ -71,8 +83,15 @@ def report_info(report,revoked=False):
 def finalize(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='function')):
     lock_account(db,user)
     i=owned(db,user,inspection_id)
+    return issue_report(db,user,i)
+
+
+def issue_report(db,user,i,shop=None):
+    from .shop_models import ShopSession, Notice
     old=db.scalar(select(Report).where(Report.inspection_id==i.id))
-    if old:return report_info(old,bool(db.get(Revocation,old.id)))
+    if old:return report_state(db,old)
+    if shop is None and db.scalar(select(ShopSession.id).where(ShopSession.inspection_id==i.id,ShopSession.state=='CONSENTED')):
+        raise HTTPException(409,'Ask the shop to issue the shared report, or stop sharing first')
     if i.status=='CANCELLED' or not i.definitions:raise HTTPException(409,'Inspection is cancelled or lacks a capability snapshot')
     results=latest(db,i)
     missing=incomplete_for_report(i.definitions,results,i.score_rule_version)
@@ -82,7 +101,11 @@ def finalize(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, sc
     cosmetics=evidence_summary(db,i)
     if settings.require_cosmetic and not cosmetics['complete']:
         raise HTTPException(409,{'reason':'Cosmetic evidence incomplete','missing':cosmetics['missing']})
-    consume_report_entitlement(db,user,i)
+    if shop:
+        from .credits import spend
+        spend(db,'shop:'+shop.id,i,user)
+    else:
+        consume_report_entitlement(db,user,i)
     defs={d['id']:d for d in i.definitions}
     # Public signed projection never includes arbitrary client strings/evidence, identity, coordinates or account information.
     checks=[{'check_id':r['check_id'],'title':defs[r['check_id']]['title'],'category':defs[r['check_id']]['category'],'status':r['status'],
@@ -101,19 +124,31 @@ def finalize(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, sc
     if i.score_rule_version>=2:
         payload['overall']=overall_score(scoring['functional_score'],cosmetics['cosmetic_score'],i.score_rule_version)
     payload['analysis'] = analyze(results)
+    from .reference_specs import consistency
+    snapshot=i.capabilities or {}
+    payload['analysis']['component_consistency']=consistency(snapshot.get('device',i.device_profile),snapshot.get('features',{}))
+    if shop: payload['shop_name']=shop.name
     body=canonical(payload); digest=hashlib.sha256(body.encode()).hexdigest(); key=signing_key()
     report=Report(id=report_id,inspection_id=i.id,public_token=secrets.token_urlsafe(24),payload=payload,canonical_json=body,hash=digest,
                   signature=base64.b64encode(key.sign(bytes.fromhex(digest))).decode(),key_version=settings.signing_key_version,
                   public_key=base64.b64encode(key.public_key().public_bytes(serialization.Encoding.Raw,serialization.PublicFormat.Raw)).decode())
     db.add(report);i.status='FINALIZED';i.finalized_at=utcnow()
+    db.add(Notice(user_id=i.owner_id,message='Your verified inspection report is ready.'))
     audit(db,user.id,'REPORT_SIGNED',i.id,{'report_id':report_id,'hash':digest})
     return report_info(report)
 
 
 @router.get('/reports')
 def reports(user=Depends(current_user),db=Depends(get_db, scope='function')):
-    from .models import Inspection
-    return [report_info(r,bool(db.get(Revocation,r.id))) for r in db.scalars(select(Report).join(Inspection).where(Inspection.owner_id==user.id).order_by(Report.created_at.desc()).limit(100))]
+    return [report_state(db,r) for r in db.scalars(select(Report).join(Inspection).where(Inspection.owner_id==user.id).order_by(Report.created_at.desc()).limit(100))]
+
+
+@router.get('/inspections/{inspection_id}/report')
+def inspection_report(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='function')):
+    i=owned(db,user,inspection_id)
+    r=db.scalar(select(Report).where(Report.inspection_id==i.id))
+    if not r: raise HTTPException(404,'Report not found')
+    return report_state(db,r)
 
 
 @router.get('/reports/{report_id}')
@@ -121,10 +156,10 @@ def report(report_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='f
     r=db.get(Report,str(report_id))
     if not r:raise HTTPException(404,'Report not found')
     owned(db,user,r.inspection_id)
-    return report_info(r,bool(db.get(Revocation,r.id)))
+    return report_state(db,r)
 
 
-def generate_pdf(report,revoked=False):
+def generate_pdf(report,revoked=False,superseded=False):
     import qrcode
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, KeepTogether
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -135,17 +170,22 @@ def generate_pdf(report,revoked=False):
     styles['Title'].textColor=colors.HexColor('#123c36')
     styles['Heading2'].keepWithNext=True
     p=report.payload
+    enough=p['score']['coverage_percent']>=settings.condition_min_coverage
+    conclusion='Grade '+str(p['score']['grade']) if enough else 'Insufficient evidence'
     doc=SimpleDocTemplate(output,pagesize=A4,rightMargin=36,leftMargin=36,topMargin=40,bottomMargin=40,title='PhoneProof verified condition report')
     def para(value,style='BodyText'):return Paragraph(html.escape(str(value)),styles[style])
-    flow=[para('PhoneProof PK','Title'),para('Verified device condition report','Heading2'),para('REVOKED' if revoked else 'Server signature verified' if verify_signature(report) else 'INVALID SIGNATURE','Heading2'),
+    display_status='REVOKED' if revoked else 'SUPERSEDED' if superseded else 'Server signature verified' if verify_signature(report) else 'INVALID SIGNATURE'
+    flow=[para('PhoneProof PK','Title'),para('Verified device condition report','Heading2'),para(display_status,'Heading2'),
           para('Report '+report.id,'SmallText'),para(p['finalized_at'],'SmallText'),Spacer(1,10),
           para(p['device']['manufacturer']+' '+p['device']['model'],'Heading1'),para('Android '+p['device']['release']+' / API '+p['device']['api']),
-          para('Functional score: '+str(p['score']['functional_score'])+' / 100 | Grade '+str(p['score']['grade']),'Heading2'),
+          para('Functional score: '+str(p['score']['functional_score'])+' / 100 | '+conclusion,'Heading2'),
           para('Conclusive weighted coverage: '+str(p['score']['coverage_percent'])+'%. Excluded and incomplete checks remain listed.'),
           para('Cosmetic score: '+str(p['cosmetic']['score'])+(' | Grade '+p['cosmetic']['grade'] if p['cosmetic'].get('grade') else '')+' | '+p['cosmetic']['method'],'Heading2'),
           para('IMEI: '+str(p['masked_imei'] or 'Not provided')+' | PTA: '+p['pta_status']),Spacer(1,10)]
+    if p.get('shop_name'): flow.append(para('Inspecting shop · '+p['shop_name'],'SmallText'))
+    if p['score'].get('critical_failures'): flow.append(para('Critical issues recorded. Review the failed checks below.','Heading2'))
     overall=p.get('overall',{})
-    if overall.get('score') is not None:
+    if enough and overall.get('score') is not None:
         flow += [para(f"Overall score: {overall['score']} / 100 | Grade {overall['grade']}",'Heading2'),para(overall['method'],'SmallText')]
     categories=p['score'].get('categories',[])
     if categories:
@@ -206,17 +246,54 @@ def pdf(report_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='func
     r=db.get(Report,str(report_id))
     if not r:raise HTTPException(404,'Report not found')
     owned(db,user,r.inspection_id)
+    return pdf_response(r)
+
+
+def pdf_response(r):
     if not verify_signature(r):raise HTTPException(409,'Report signature is invalid')
-    return Response(generate_pdf(r,bool(db.get(Revocation,r.id))),media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="PhoneProof-{r.id}.pdf"','Cache-Control':'private, no-store'})
+    content=deliver_pdf(r.id)
+    if content is None:
+        raise HTTPException(503,'PDF generation failed. Try Download PDF again.',headers={'Retry-After':'5'})
+    return Response(content,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="PhoneProof-{r.id}.pdf"','Cache-Control':'private, no-store'})
+
+
+def deliver_pdf(report_id):
+    # Independent delivery transaction commits failures and is never part of billing.
+    with SessionLocal.begin() as db:
+        begin_write(db)
+        report=db.scalar(select(Report).where(Report.id==report_id).with_for_update())
+        revoked=bool(db.get(Revocation,report_id))
+        superseded=bool(db.get(ReportSupersession,report_id))
+        key=hashlib.sha256(canonical([2,report.hash,revoked,superseded,settings.public_report_base_url,
+                                     settings.condition_min_coverage]).encode()).hexdigest()
+        delivery=db.get(PdfDelivery,report_id)
+        if delivery and delivery.cache_key==key and delivery.status=='READY':
+            return delivery.content
+        if not delivery:
+            delivery=PdfDelivery(report_id=report_id)
+            db.add(delivery)
+        delivery.cache_key=key
+        delivery.attempted_at=utcnow()
+        try:
+            delivery.content=generate_pdf(report,revoked,superseded)
+            delivery.status='READY'
+        except Exception:
+            logger.error('PDF generation failed for report %s',report_id)
+            delivery.content=None
+            delivery.status='FAILED'
+        return delivery.content
 
 
 @router.get('/verify/{token}')
 def public_verify(token:str,db=Depends(get_db, scope='function')):
     r=db.scalar(select(Report).where(Report.public_token==token))
     if not r:raise HTTPException(404,'Report not found')
-    info=copy.deepcopy(report_info(r,bool(db.get(Revocation,r.id))))
+    info=copy.deepcopy(report_state(db,r))
     # Owner analysis can contain client-supplied free text and telemetry.
-    info['payload'].pop('analysis', None)
+    for key in ('analysis','masked_imei'):
+        info['payload'].pop(key,None)
+    for key in ('review_id','evidence_hashes'):
+        info['payload']['cosmetic'].pop(key,None)
     for check in info['payload']['checks']:
         for key in ('measured_value','evidence','message'):
             check.pop(key,None)
@@ -227,10 +304,13 @@ def public_verify(token:str,db=Depends(get_db, scope='function')):
 @public_router.get('/r/{token}',response_class=HTMLResponse)
 def verification_page(token:str,db=Depends(get_db, scope='function')):
     info=public_verify(token,db);p=info['payload'];esc=html.escape
+    enough=p['score']['coverage_percent']>=settings.condition_min_coverage
+    conclusion='Grade '+(p['score']['grade'] or 'Unavailable') if enough else 'Insufficient evidence'
+    critical_warning='<p class="FAIL">Critical issues recorded. Review the failed checks below.</p>' if p['score'].get('critical_failures') else ''
     rows=''.join(f'<tr><td>{esc(c["title"])}</td><td class="{c["status"]}">{esc(c["status"].replace("_"," "))}</td><td>{esc(c["method"].replace("_"," "))}</td></tr>' for c in p['checks'])
     scoring_details=''
     overall=p.get('overall',{})
-    if overall.get('score') is not None:
+    if enough and overall.get('score') is not None:
         scoring_details+=f'<p class="score">Overall score {overall["score"]}/100 · Grade {esc(overall["grade"])}</p><p>{esc(overall["method"])}</p>'
     categories=p['score'].get('categories',[])
     if categories:
@@ -244,8 +324,8 @@ def verification_page(token:str,db=Depends(get_db, scope='function')):
     page=f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PhoneProof report verification</title>
 <style>body{{font:16px system-ui;margin:0;background:#f1f5f3;color:#18342e}}main{{max-width:900px;margin:30px auto;padding:24px;background:white}}h1{{font-size:30px}}.badge{{padding:8px 12px;background:#d7eade;display:inline-block}}.FAIL{{font-weight:bold;color:#a12828}}table{{border-collapse:collapse;width:100%;font-size:14px}}td,th{{text-align:left;padding:12px 6px;border-bottom:1px solid #ddd}}.mono{{font:12px monospace;overflow-wrap:anywhere}}.score{{font-size:23px}}@media(max-width:600px){{main{{margin:0;padding:18px}}td,th{{font-size:12px}}}}</style>
 <main><p>PHONEPROOF PK</p><span class="badge">{info['status']}</span><h1>{esc(p['device']['manufacturer'])} {esc(p['device']['model'])}</h1><p>Inspection: {esc(p['finalized_at'])}</p>
-<p class="score">Functional {p['score']['functional_score']}/100 · Grade {esc(p['score']['grade'] or 'Not graded')}<br>Cosmetic {p['cosmetic']['score'] if p['cosmetic']['score'] is not None else 'Not graded'}{' · Grade '+esc(p['cosmetic']['grade']) if p['cosmetic'].get('grade') else ''}</p>
-<p>Conclusive coverage {p['score']['coverage_percent']}%. Read every unavailable and inconclusive check below.</p><p>PTA: {esc(p['pta_status'])} · IMEI: {esc(p['masked_imei'] or 'Not provided')}</p>
+<p class="score">Functional {p['score']['functional_score']}/100 · {esc(conclusion)}<br>Cosmetic {p['cosmetic']['score'] if p['cosmetic']['score'] is not None else 'Not graded'}{' · Grade '+esc(p['cosmetic']['grade']) if p['cosmetic'].get('grade') else ''}</p>{critical_warning}
+<p>Conclusive coverage {p['score']['coverage_percent']}%. Read every unavailable and inconclusive check below.</p><p>PTA: {esc(p['pta_status'])}</p>
 {scoring_details}
 <h2>Individual results</h2><table><thead><tr><th>Check</th><th>Result</th><th>Evidence method</th></tr></thead><tbody>{rows}</tbody></table>
 <h2>Cryptographic verification</h2><p>Server Ed25519 signature: {'verified' if info['status']!='INVALID_SIGNATURE' else 'INVALID'}. Revocation status is checked live.</p><p class="mono">SHA-256 {info['hash']}</p><p>{esc(p['disclaimer'])}</p><p class="mono">Report {info['id']}</p></main></html>'''
@@ -258,8 +338,38 @@ class RevokeInput(Strict):
 
 @router.post('/admin/reports/{report_id}/revoke')
 def revoke(report_id:UUID,data:RevokeInput,user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    r=db.get(Report,str(report_id))
+    r=db.scalar(select(Report).where(Report.id==str(report_id)).with_for_update())
     if not r:raise HTTPException(404,'Report not found')
     if not db.get(Revocation,r.id):
         db.add(Revocation(report_id=r.id,reason=data.reason));audit(db,user.id,'REPORT_REVOKED',r.inspection_id,{'report_id':r.id,'reason':data.reason})
     return {'status':'REVOKED'}
+
+
+class SupersedeInput(RevokeInput):
+    replacement_id:UUID
+
+
+@router.post('/admin/reports/{report_id}/supersede')
+def supersede(report_id:UUID,data:SupersedeInput,user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    from .shop_models import ShopSession
+    prior_id,replacement_id=str(report_id),str(data.replacement_id)
+    reports={r.id:r for r in db.scalars(select(Report).where(Report.id.in_([prior_id,replacement_id])).order_by(Report.id).with_for_update())}
+    if len(reports)!=2:raise HTTPException(404,'Two distinct signed reports are required')
+    prior,replacement=reports[prior_id],reports[replacement_id]
+    prior_owner=db.get(Inspection,prior.inspection_id).owner_id
+    replacement_owner=db.get(Inspection,replacement.inspection_id).owner_id
+    scopes={row.inspection_id:row.shop_id for row in db.scalars(select(ShopSession).where(
+        ShopSession.inspection_id.in_([prior.inspection_id,replacement.inspection_id]),ShopSession.state=='CONSENTED'))}
+    if (replacement.created_at<=prior.created_at or prior_owner!=replacement_owner
+            or scopes.get(prior.inspection_id)!=scopes.get(replacement.inspection_id)):
+        raise HTTPException(409,'Use a newer report from the same customer and shop scope')
+    existing=db.get(ReportSupersession,prior.id)
+    if existing and existing.replacement_id==replacement.id:return {'status':'SUPERSEDED'}
+    if existing or any(db.get(Revocation,r.id) for r in reports.values()) or not all(verify_signature(r) for r in reports.values()):
+        raise HTTPException(409,'Both reports must be valid and the original must be current')
+    if db.scalar(select(ReportSupersession.report_id).where(ReportSupersession.replacement_id==replacement.id)) or db.get(ReportSupersession,replacement.id):
+        raise HTTPException(409,'The replacement is already part of a report version history')
+    if len(data.reason.strip())<5:raise HTTPException(422,'Enter a reason for superseding the report')
+    db.add(ReportSupersession(report_id=prior.id,replacement_id=replacement.id,reason=data.reason.strip()))
+    audit(db,user.id,'REPORT_SUPERSEDED',prior.inspection_id,{'report_id':prior.id,'replacement_id':replacement.id,'reason':data.reason.strip()})
+    return {'status':'SUPERSEDED'}

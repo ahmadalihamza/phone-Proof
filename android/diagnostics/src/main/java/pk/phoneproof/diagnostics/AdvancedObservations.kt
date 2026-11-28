@@ -34,6 +34,7 @@ class AdvancedObservations(private val context: Context) {
             when(definition.id) {
                 "battery.health" -> battery()
                 "system.model" -> software()
+                "system.abis" -> GraphicsObservation.collect(context)
                 "thermal.status" -> thermal()
                 "performance.memory" -> memory()
                 "performance.cpu" -> processor()

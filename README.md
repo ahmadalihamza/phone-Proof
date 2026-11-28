@@ -1,6 +1,6 @@
 # PhoneProof PK
 
-An Android 10+ used-phone inspection application with individual evidence records, offline storage, a paired scanner workflow, server-side scoring, signed PDF reports and public QR verification.
+PhoneProof connects an Android 10+ used-phone inspection app, a shopkeeper dashboard and a separate administrator dashboard. It supports offline evidence, consent-based sharing with a shop, report credits, signed PDFs and live QR verification.
 
 This repository contains working implementations and automated verification. It is a **release candidate** with real PostgreSQL/S3-compatible acceptance and bounded physical-phone checks. Further device/two-phone acceptance and production service activation remain open. Test fixtures do not certify phone condition, and no production service has been deployed. See the [release gate record](docs/release-readiness.md).
 
@@ -17,7 +17,9 @@ Set-Location backend
 ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/docs` for the API, `/health` for health status and `/admin` for the admin console. Create an admin with `..\.venv\Scripts\python.exe -m app.provision_admin admin@YOUR_DOMAIN` from the backend directory; the interactive command provisions TOTP MFA. There are no shared default credentials. Normal accounts register in the Android app or API.
+Open [Shopkeeper](http://127.0.0.1:8000/shop) to create a shop account and submit an application. Review applications from the [Administrator dashboard](http://127.0.0.1:8000/admin). From the backend directory, use `..\.venv\Scripts\python.exe -m app.provision_admin admin@YOUR_DOMAIN` to provision the initial administrator and enrol TOTP MFA. The [API explorer](http://127.0.0.1:8000/docs) is available in development.
+
+Follow the [demonstration](docs/DEMO_SCRIPT.md) to exercise approval, Android pairing and the development payment adapter. The [development ledger](docs/DEVELOPMENT_STATUS.md) and [acceptance matrix](docs/TEST_REPORT.md) track the current build and release gates.
 
 SQLite is the local default. PostgreSQL, Redis and private object storage are required in production. [Deployment instructions](docs/deployment.md) include the Docker Compose and hosted configurations. For two phones, use the computer's LAN address and bind the development API to `0.0.0.0` as described there.
 

@@ -1,6 +1,6 @@
 from alembic import context
 from app.db import Base, engine
-from app import models, billing, media
+from app import models, billing, media, shop_models
 
 target_metadata=Base.metadata
 if context.is_offline_mode():

@@ -337,6 +337,8 @@ class DiagnosticsEngine(private val context: Context) {
     private suspend fun cpu():Observation {
         if(context.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
             return inconclusive("Computation deferred while Android reports severe thermal pressure")
+        val battery=context.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        if(battery in 0..9) return inconclusive("Charge the phone to at least 10% before running this benchmark")
         val digest = MessageDigest.getInstance("SHA-256")
         val data = ByteArray(4096) { it.toByte() }
         val expected = digest.digest(data)

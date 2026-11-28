@@ -213,7 +213,12 @@ def calculate(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, s
 @router.get('/inspections/{inspection_id}/analysis')
 def analysis(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='function')):
     from .expert_analysis import analyze
-    return analyze(latest(db,owned(db,user,inspection_id)))
+    from .reference_specs import consistency
+    i=owned(db,user,inspection_id)
+    assessment=analyze(latest(db,i))
+    snapshot=i.capabilities or {}
+    assessment['component_consistency']=consistency(snapshot.get('device',i.device_profile),snapshot.get('features',{}))
+    return assessment
 
 
 @router.post('/inspections/{inspection_id}/pause')

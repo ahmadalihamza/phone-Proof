@@ -37,6 +37,12 @@ android {
             matchingFallbacks += listOf("debug")
             manifestPlaceholders["appLabel"] = "PhoneProof QA"
         }
+        create("platformQa") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".platformqa"
+            matchingFallbacks += listOf("debug")
+            manifestPlaceholders["appLabel"] = "PhoneProof Platform QA"
+        }
         release {
             isMinifyEnabled = true
             manifestPlaceholders["cleartextAllowed"] = "false"

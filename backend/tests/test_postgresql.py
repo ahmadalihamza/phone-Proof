@@ -19,11 +19,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
-from app import auth, billing, payments, reports
+from app import auth, billing, credits, payments, reports
 from app.config import settings
 from app.db import utcnow
 from app.models import Audit, Inspection, RefreshToken, Report, Result, User
 from app.registry import DEFINITIONS
+from app.shop_models import CreditEntry, Shop, ShopSession
 
 
 pytestmark = pytest.mark.skipif(not os.environ.get('TEST_POSTGRES_URL'), reason='TEST_POSTGRES_URL is not configured')
@@ -102,6 +103,50 @@ def test_postgresql_migrations_and_raw_sql_financial_guards(postgres):
         with pytest.raises(DBAPIError):
             with engine.begin() as connection:
                 connection.execute(text(statement), values)
+
+
+def test_postgresql_shop_wallet_debits_once_and_preserves_ledger(postgres,monkeypatch):
+    engine,sessions=postgres
+    customer,owner=account(sessions),account(sessions)
+    targets=[inspection(sessions,customer) for _ in range(2)]
+    monkeypatch.setattr(settings,'require_cosmetic',False)
+    with sessions.begin() as db:
+        shop=Shop(owner_id=owner,name='Postgres acceptance shop',city='Lahore',status='APPROVED')
+        db.add(shop)
+        db.flush()
+        wallet='shop:'+shop.id
+        invitations=[ShopSession(shop_id=shop.id,inspection_id=i,state='CONSENTED',
+            expires_at=utcnow(),consented_at=utcnow()) for i in targets]
+        transaction=billing.Transaction(user_id=owner,idempotency_key=str(uuid4()),kind='CREDIT_PURCHASE',
+            plan_id='dealer',amount=50,currency='PKR',provider='development',status='PAID')
+        db.add_all([transaction,*invitations])
+        db.flush()
+        ids=[row.id for row in invitations]
+        credit=CreditEntry(wallet=wallet,kind='PURCHASE',quantity=1,transaction_id=transaction.id)
+        db.add(credit)
+        db.flush()
+        credit_id=credit.id
+    gate=Barrier(2)
+
+    def issue(id):
+        try:
+            with sessions.begin() as db:
+                user=db.get(User,owner)
+                gate.wait(timeout=5)
+                credits.shop_finalize(id,user=user,db=db)
+            return 200
+        except HTTPException as error:
+            return error.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(issue,ids))==[200,402]
+    with sessions() as db:
+        assert credits.balance(db,wallet)==0
+        assert db.scalar(select(func.count()).select_from(CreditEntry).where(
+            CreditEntry.wallet==wallet,CreditEntry.kind=='CONSUME'))==1
+    with pytest.raises(DBAPIError):
+        with engine.begin() as db:
+            db.execute(text("UPDATE credit_ledger SET quantity=2 WHERE id=:id"),{'id':credit_id})
 
 
 def test_entitlement_and_finalize_overlap_without_lock_inversion(postgres, monkeypatch):

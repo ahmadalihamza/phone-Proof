@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "devices": [
+    {
+      "id": "google-pixel-8-shiba",
+      "manufacturer": "Google",
+      "model": "Pixel 8",
+      "device": "shiba",
+      "source": "https://support.google.com/pixelphone/answer/7158570?hl=en",
+      "capabilities": ["nfc", "gps", "bluetooth", "wifi"]
+    }
+  ]
+}

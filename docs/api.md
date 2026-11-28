@@ -42,3 +42,21 @@ Checkout returns its immutable `plan_snapshot` and `fulfillment_status`. It acce
 Transaction detail includes refund status and receipt availability. Receipt JSON/PDF is owner-authenticated; PDFs use no-store caching and explicitly identify development payments. These are payment receipts, not tax invoices. `paid_at` is server settlement-confirmation time. A completed refund retains the original receipt and existing report access. Generic webhook verification is adapter-based; only automated fixture adapters exercise that path today. See payment-readiness.md for provider activation and reconciliation operation.
 
 `auth/capabilities` is public and reports whether email actions are configured. Recovery requests accept `email` and return the same 202 message for existing and absent accounts. Codes are sent through the encrypted mail outbox, expire after 30 minutes and work once. A new request after the 60-second resend cooldown invalidates earlier codes for that purpose. `auth/recovery/complete` accepts `token`, a 12–128 character `password` and optional six-digit `otp`; administrators must supply an unused authenticator code. Successful reset invalidates existing access and refresh sessions. Verification requires the signed-in account and its verification token. `auth/me` includes `email_verified`; verification currently records address ownership and does not block existing inspection/billing behavior.
+# Connected shop and administrator workflows
+
+Android clients use the existing bearer session and rotating refresh token. The dashboards use a same-origin, HTTP-only session cookie issued by `POST /web/auth/{shop|admin}/password`, `POST /web/auth/shop/register` or `POST /web/auth/shop/google`. Mutating browser requests require the exact Origin and the `X-PhoneProof-Request: dashboard` header. Browser session tokens cannot be exchanged at the Android refresh endpoint. All paths below are under `/api/v1`.
+
+| Route | Authorized caller and behavior |
+|---|---|
+| `GET /shop/profile`, `POST /shop/application` | Account owner reads status or applies with shop name and city. |
+| `GET /admin/shops`, `POST /admin/shops/{id}/decision` | Administrator filters applications and approves, rejects or suspends a shop. Reject and suspend require a reason. |
+| `POST /shop/sessions`, `GET /shop/sessions` | Approved shop creates a 10-minute single-use invitation and lists its own sessions. Listing supports `q`, `status`, `start`, `end` and `offset`. |
+| `POST /shop-pairing/preview`, `/consent`, `/decline` | Signed-in customer previews a code, binds an owned inspection with explicit consent, or declines. Unavailable codes return 404. |
+| `GET /inspections/{id}/shop`, `POST /inspections/{id}/shop/withdraw` | Inspection owner reads or withdraws the active grant before finalization. |
+| `GET /shop/sessions/{id}`, `POST /shop/sessions/{id}/finalize`, `GET /shop/sessions/{id}/pdf` | Owning shop sees consented results, issues one report after evidence gates pass or downloads its PDF. Insufficient credit returns 402. PDF render failure returns retryable 503. |
+| `GET /shop/overview`, `/shop/activity`, `/shop/customers`, `/shop/transactions` | Approved shop reads real counts, activity by date, shop-scoped pseudonyms and its purchase history. |
+| `GET /credits/offers`, `/credits/wallet` | Signed-in account reads personal or approved shop wallet. Use `audience=SHOP` for shop access. Checkout and refunds use the existing transaction and reconciliation endpoints. |
+| `GET/POST /admin/credit-offers`, `POST /admin/credit-offers/{id}/availability` | Administrator lists, creates and activates package versions. Existing orders keep their purchased terms. |
+| `GET /admin/platform`, `/admin/inspections`, `/admin/inspections/{id}` | Administrator reads platform counts, filtered inspection list and an audited result view. |
+| `POST /admin/reports/{id}/supersede` | Administrator links a newer signed report from the same customer and shop scope by providing `replacement_id` and `reason`. Original evidence and signature remain verifiable. |
+| `POST /account/profile`, `GET /account/notices`, `POST /account/notices/{id}/read`, `GET/POST /account/tickets` | Account owner manages profile, notices and support or account removal requests. Administrator reviews and replies through `/admin/tickets`. |

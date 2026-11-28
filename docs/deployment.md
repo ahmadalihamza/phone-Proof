@@ -53,3 +53,12 @@ From the backend directory, deliver one bounded batch with `python -m app.mail_d
 ## Payment reconciliation
 
 The opt-in `payments` Compose profile runs `python -m app.reconcile_payments --watch --interval 60`. Run a bounded local batch from backend with `python -m app.reconcile_payments --limit 100`. It uses a separate database transaction per candidate and reuses the immutable transaction ID for uncertain provider initiation. Monitor pending age, attempt errors, fulfillment review and worker failures. No real adapter is installed; starting the worker does not enable merchant payments. See payment-readiness.md for credentials, protocol implementation, sandbox acceptance and historical-record handling. The Compose profile has not been started against production services here.
+# Connected dashboard configuration
+
+Serve `/shop`, `/admin`, `/portal-assets/` and `/api/v1/` on one HTTPS origin. Preserve the public Host and configure trusted proxy handling so the app observes the HTTPS scheme. Dashboard writes check the exact request Origin. Use a dedicated administrator account with TOTP. Confirm the HTTPS `pp_web` cookie has Secure, HttpOnly and SameSite=Strict attributes in staging.
+
+To activate shop Google sign-in, set `GOOGLE_WEB_CLIENT_ID` and configure the same browser origin in Google's **Authorized JavaScript origins** and in `GOOGLE_BROWSER_ORIGINS`. The latter takes a comma-separated list of origins without paths. Android keeps its existing Google account exchange and requires its own package and certificate registration. The production Android artifact requires the approved API origin and release signing configuration.
+
+The November 28 migrations add scope, credit history, PDF delivery and report supersession tables. Rehearse migration and restore using a disposable copy. Issued reports and private PDF cache rows live in PostgreSQL and must be covered by the database backup. Cosmetic evidence and signing keys have separate backup procedures. Download retries refresh a failed render record independently of the report and credits transaction.
+
+Set `DEVELOPMENT_PAYMENTS=true` only for local demos. The application rejects that setting in production. Enable customer purchases only after the approved merchant or store integration is configured, tested and supported. There is no approved expiry, tax treatment or live refund policy in the current configuration.

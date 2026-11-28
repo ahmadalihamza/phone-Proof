@@ -189,6 +189,10 @@ def entitlement(db,user,inspection=None):
             Transaction.status=='PAID',Transaction.kind=='REPORT_PURCHASE',Transaction.fulfillment_status.in_(['FULFILLED','LEGACY'])))
         if paid:
             return {'can_generate_verified_report':True,'source':'purchase','transaction_id':paid.id,'remaining':1}
+    from .credits import balance
+    credits=balance(db,'user:'+user.id)
+    if credits:
+        return {'can_generate_verified_report':True,'source':'credit_wallet','remaining':credits}
     promo=db.scalar(select(Redemption).where(Redemption.user_id==user.id,Redemption.inspection_id.is_(None)))
     if promo:
         return {'can_generate_verified_report':True,'source':'promotion','redemption_id':promo.id,'remaining':1}
@@ -211,6 +215,10 @@ def consume_report_entitlement(db,user,inspection):
         raise HTTPException(402,'Verified report entitlement required; diagnostic results are preserved')
     if e['source']=='purchased_report':
         return
+    if e['source']=='credit_wallet':
+        from .credits import spend
+        spend(db,'user:'+user.id,inspection,user)
+        return
     db.add(Usage(inspection_id=inspection.id,user_id=user.id,source=e['source'],subscription_id=e.get('subscription_id'),transaction_id=e.get('transaction_id')))
     if e.get('redemption_id'):
         db.get(Redemption,e['redemption_id']).inspection_id=inspection.id
@@ -228,7 +236,8 @@ def serialize_transaction(t):
 
 @router.get('/plans')
 def plans(db=Depends(get_db, scope='function')):
-    return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days} for p in db.scalars(select(Plan).where(Plan.active.is_(True)))],
+    from .shop_models import CreditOffer
+    return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days} for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.in_(select(CreditOffer.plan_id))))],
             'providers':['development'] if settings.app_env=='development' and settings.development_payments else [],
             'payment_notice':'DEVELOPMENT PAYMENT — NOT REAL MONEY' if settings.development_payments else 'No payment provider configured'}
 
@@ -259,7 +268,7 @@ def checkout(data:Checkout,user=Depends(current_user),db=Depends(get_db, scope='
 
 
 class DevelopmentSettlement(Strict):
-    outcome:Literal['PAID','FAILED']
+    outcome:Literal['PAID','FAILED','CANCELLED']
 
 
 @router.post('/payments/{transaction_id}/development-settle')
@@ -384,6 +393,18 @@ def reconcile(transaction_id:UUID,user=Depends(current_user),db=Depends(get_db, 
     return serialize_transaction(t)
 
 
+@router.post('/admin/payments/{transaction_id}/reconcile')
+def admin_reconcile(transaction_id:UUID,admin=Depends(require_admin),db=Depends(get_db, scope='function')):
+    from .payments import reconcile_transaction
+    t=db.get(Transaction,str(transaction_id))
+    if not t: raise HTTPException(404,'Transaction not found')
+    lock_account(db,db.get(User,t.user_id))
+    db.refresh(t)
+    reconcile_transaction(db,t,'ADMIN_STATUS_RECONCILIATION')
+    audit(db,admin.id,'PAYMENT_RECONCILIATION_REQUESTED',t.inspection_id,{'transaction_id':t.id,'status':t.status})
+    return serialize_transaction(t)
+
+
 class RefundRequest(Strict):
     reason:str=Field(min_length=5,max_length=500)
 
@@ -463,6 +484,9 @@ class PlanInput(Strict):
 
 @router.post('/admin/plans')
 def configure_plan(data:PlanInput,user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    from .shop_models import CreditOffer
+    if db.get(CreditOffer,data.id):
+        raise HTTPException(409,'Create a new package version to change credit terms')
     p=db.get(Plan,data.id)
     if not p:
         p=Plan(**data.model_dump());db.add(p)

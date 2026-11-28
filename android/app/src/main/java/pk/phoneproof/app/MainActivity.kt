@@ -64,10 +64,12 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
     var details by remember { mutableStateOf(false) }
     var unsaved by remember { mutableStateOf<UnsavedObservation?>(null) }
     var pairing by remember { mutableStateOf<String?>(null) }
+    var shopSharing by remember { mutableStateOf(false) }
     var reportUrl by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val session = rememberScreenSession(vm)
     LaunchedEffect(session) {
+        shopSharing=false
         pairing = null; reportUrl = null; pending = null; guided = null; workflow = null
         unsaved=null
         if(vm.selected.value?.let { !vm.canView(it) } == true) { vm.stop();vm.selected.value=null }
@@ -191,6 +193,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
                         DropdownMenuItem({ Text("Retry uploads") }, { menu = false; vm.retrySync() }, enabled = busy == null)
                         DropdownMenuItem({ Text("Read device info") }, { menu = false; vm.runAutomatic() }, enabled = busy == null)
                         DropdownMenuItem({ Text("Pair scanner") }, { menu = false; pair() }, enabled = busy == null)
+                        DropdownMenuItem({ Text("Share with a shop") }, { menu=false;shopSharing=true }, enabled=busy==null && selected!=null)
                         DropdownMenuItem({ Text("New inspection") }, { menu = false; vm.startInspection() }, enabled = busy == null)
                     }
                 }
@@ -222,6 +225,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
             }
         }
     }
+    if(shopSharing) selected?.let { key(session,it.id) { ShopSharing(vm,it.id,session) { shopSharing=false } } }
     workflow?.let { (id,stage) ->
         val latest=DiagnosticAttempts.latest(rows.map { DiagnosticRegistry.json.decodeFromString<DiagnosticResult>(it.payload) })
         key(id,stage.id) {

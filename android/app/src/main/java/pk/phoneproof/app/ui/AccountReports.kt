@@ -97,8 +97,14 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
         } else {
             QuietCard {
                 DetailRow("Billing & plans","Report access and payment history",busy==null) { sheet="billing" }
+                DetailRow("Report credits",enabled=busy==null) { sheet="credits" }
                 HorizontalDivider()
                 DetailRow("Email verification","Manage account verification",busy==null) { sheet="security" }
+            }
+            QuietCard {
+                DetailRow("Notifications",enabled=busy==null) { sheet="notifications" }
+                DetailRow("Profile",enabled=busy==null) { sheet="profile" }
+                DetailRow("Help & privacy",enabled=busy==null) { sheet="support" }
             }
             TextButton(enabled=busy==null,onClick={vm.action("Signing out") {
                 val token=vm.api.vault.read()?.optString("refresh_token")
@@ -115,6 +121,10 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
     }
     when(sheet) {
         "billing" -> DetailSheet("Billing & plans",{sheet=null}) { BillingPanel(vm) }
+        "credits" -> DetailSheet("Report credits",{sheet=null}) { PlatformAccount(vm,session,"credits") }
+        "notifications" -> DetailSheet("Notifications",{sheet=null}) { PlatformAccount(vm,session,"notifications") }
+        "profile" -> DetailSheet("Profile",{sheet=null}) { PlatformAccount(vm,session,"profile") }
+        "support" -> DetailSheet("Help & privacy",{sheet=null}) { PlatformAccount(vm,session,"support") }
         "security" -> DetailSheet("Account verification",{sheet=null}) { AccountSecurity(vm,true,session.origin,email,onPasswordReset={password="";loginOtp=""}) }
         "recovery" -> DetailSheet("Password recovery",{sheet=null}) { AccountSecurity(vm,false,session.origin,email,onPasswordReset={password="";loginOtp=""}) }
         "connection" -> DetailSheet("Connection",{sheet=null}) {
@@ -309,20 +319,39 @@ private fun ReportsContent(vm:InspectionViewModel,activity:Activity,session:Scre
         val payload=item.getJSONObject("payload")
         val functional=payload.getJSONObject("score")
         val cosmetic=payload.getJSONObject("cosmetic")
+        val enoughEvidence=functional.optDouble("coverage_percent",0.0)>=item.optInt("condition_min_coverage",70)
         Text(payload.getJSONObject("device").optString("model","Phone"),style=MaterialTheme.typography.headlineSmall)
         Text("${readableLabel(item.getString("status"))} Â· ${payload.getString("finalized_at").take(10)}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         QuietCard {
             Text("Functional",style=MaterialTheme.typography.titleSmall)
-            Text("${functional.opt("functional_score")}/100 Â· Grade ${functional.optString("grade")}",style=MaterialTheme.typography.titleLarge)
+            Text(if(enoughEvidence) "${functional.opt("functional_score")}/100 · Grade ${functional.optString("grade")}"
+                else "Insufficient evidence",style=MaterialTheme.typography.titleLarge)
+            if((functional.optJSONArray("critical_failures")?.length() ?: 0)>0)
+                Text("Critical issues recorded",color=MaterialTheme.colorScheme.error)
             Text("${functional.opt("coverage_percent")}% conclusive coverage Â· Rule ${functional.optInt("rule_version",1)}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider()
             Text("Cosmetic",style=MaterialTheme.typography.titleSmall)
             Text(if(cosmetic.isNull("score"))"Unavailable" else "${cosmetic.opt("score")}/100 Â· Grade ${cosmetic.optString("grade")}",style=MaterialTheme.typography.titleLarge)
             Text(readableLabel(cosmetic.optString("method")),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-            payload.optJSONObject("overall")?.takeUnless { it.isNull("score") }?.let { overall ->
+            payload.optJSONObject("overall")?.takeIf { enoughEvidence && !it.isNull("score") }?.let { overall ->
                 HorizontalDivider();Text("Overall",style=MaterialTheme.typography.titleSmall)
                 Text("${overall.opt("score")}/100 Â· Grade ${overall.optString("grade")}",style=MaterialTheme.typography.titleLarge)
                 Text(overall.optString("method"),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        payload.optJSONObject("analysis")?.optJSONObject("component_consistency")?.let { result ->
+            val status=when(result.optString("status")) {
+                "REPORTED_MATCH" -> "Reported capabilities match"
+                "POSSIBLE_INCONSISTENCY" -> "Possible capability mismatch"
+                "INSUFFICIENT_DATA" -> "Some capabilities unavailable"
+                else -> "No reference for this model"
+            }
+            QuietCard {
+                Text("Manufacturer reference",style=MaterialTheme.typography.titleSmall)
+                Text(status)
+                result.optJSONArray("differences")?.let { fields ->
+                    if(fields.length()>0)Text((0 until fields.length()).joinToString { fields.getString(it).uppercase() })
+                }
             }
         }
         Button(enabled=busy==null,onClick={download(item)},modifier=Modifier.fillMaxWidth()) { Text("Download PDF") }

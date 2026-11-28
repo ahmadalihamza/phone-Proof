@@ -1,0 +1,105 @@
+"""Browser acceptance used by verify_android_backend.py --shop-platform."""
+import base64
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def verify_platform(origin, env, output, run_device, browser_channel):
+    email = 'platform-admin@example.com'
+    password = secrets.token_urlsafe(24)
+    secret = base64.b32encode(secrets.token_bytes(20)).decode()
+    bootstrap = '''
+import os, time
+from app.auth import hasher
+from app.db import SessionLocal
+from app.mfa import code_at, encrypt_secret
+from app.models import User
+from app.audit import audit
+secret=os.environ['QA_ADMIN_TOTP']
+with SessionLocal.begin() as db:
+    user=User(email=os.environ['QA_ADMIN_EMAIL'],password_hash=hasher.hash(os.environ['QA_ADMIN_PASSWORD']),
+              role='system_admin',mfa_secret=encrypt_secret(secret))
+    db.add(user)
+    db.flush()
+    audit(db,user.id,'ADMIN_PROVISIONED')
+print(code_at(secret,int(time.time()//30)))
+'''
+    otp = subprocess.check_output(
+        [sys.executable, '-c', bootstrap], text=True, timeout=25,
+        cwd=Path(__file__).resolve().parents[1] / 'backend',
+        env=env | {'QA_ADMIN_EMAIL':email,'QA_ADMIN_PASSWORD':password,'QA_ADMIN_TOTP':secret},
+    ).strip()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel=browser_channel)
+        admin_context = browser.new_context(viewport={'width': 1360, 'height': 900})
+        shop_context = browser.new_context(viewport={'width': 1280, 'height': 900})
+        admin, shop = admin_context.new_page(), shop_context.new_page()
+        page_errors = []
+        for page in (admin,shop):
+            page.set_default_timeout(10_000)
+            page.on('pageerror',lambda error: page_errors.append(str(error)))
+
+        shop.goto(origin + '/shop')
+        shop.get_by_role('button',name='Create shop account').click()
+        shop.get_by_label('Email').fill('platform-shop@example.com')
+        shop.get_by_label('Password',exact=True).fill(secrets.token_urlsafe(24))
+        shop.get_by_role('button',name='Create account').click()
+        shop.get_by_label('Shop name').fill('Platform acceptance shop')
+        shop.get_by_label('City').fill('Lahore')
+        shop.get_by_role('button',name='Send application').click()
+        expect(shop.get_by_text('Pending',exact=True)).to_be_visible()
+        blocked = shop_context.request.post(origin + '/api/v1/shop/sessions', data={},
+            headers={'Origin':origin,'X-PhoneProof-Request':'dashboard'})
+        assert blocked.status == 403
+        assert shop_context.request.get(origin + '/api/v1/admin/shops').status == 403
+
+        admin.goto(origin + '/admin')
+        admin.get_by_label('Email').fill(email)
+        admin.get_by_label('Password',exact=True).fill(password)
+        admin.get_by_label('Authenticator code').fill(otp)
+        admin.get_by_role('button',name='Sign in').click()
+        admin.get_by_role('navigation').get_by_role('link',name='Shop applications').click()
+        admin.get_by_role('button',name='Approve',exact=True).click()
+        admin.get_by_role('dialog').get_by_role('button',name='Approve',exact=True).click()
+        expect(admin.get_by_role('cell',name='Approved',exact=True)).to_be_visible()
+        admin.screenshot(path=output / 'admin-shops.png')
+
+        shop.get_by_role('button',name='Check status').click()
+        shop.get_by_role('navigation').get_by_role('link',name='Credits & packages').click()
+        shop.get_by_role('button',name='Order in sandbox').first.click()
+        shop.get_by_role('button',name='Place sandbox order').click()
+        expect(shop.get_by_text('100',exact=True).first).to_be_visible()
+        assert shop_context.request.get(origin+'/api/v1/credits/wallet?audience=SHOP').json()['balance'] == 100
+
+        shop.get_by_role('navigation').get_by_role('link',name='New inspection').click()
+        shop.get_by_role('button',name='Create invitation').click()
+        expect(shop.get_by_role('img',name='Shop pairing QR code')).to_be_visible()
+        code = shop.locator('.code').inner_text()
+        assert re.fullmatch(r'[A-Z2-7]{20}',code)
+        if run_device:
+            run_device(code)
+            shop.get_by_role('button',name='Check connection').click()
+            expect(shop.get_by_role('dialog').get_by_text('storage.checksum',exact=True)).to_be_visible()
+            expect(shop.get_by_role('dialog').get_by_text('Pass',exact=True)).to_be_visible()
+            shop.get_by_role('button',name='Close',exact=True).click()
+
+            admin.get_by_role('navigation').get_by_role('link',name='Inspections',exact=True).click()
+            admin.get_by_role('button',name='View evidence').click()
+            expect(admin.get_by_role('dialog').get_by_text('storage.checksum',exact=True)).to_be_visible()
+            admin.get_by_role('button',name='Close',exact=True).click()
+        shop.set_viewport_size({'width':390,'height':844})
+        shop.get_by_role('navigation').get_by_role('link',name='Inspection sessions').click()
+        expect(shop.get_by_role('button',name='Open',exact=True)).to_be_visible()
+        assert shop.evaluate('document.documentElement.scrollWidth === window.innerWidth')
+        shop.screenshot(path=output / 'shop-mobile.png')
+        shop.get_by_role('button',name='Sign out').click()
+        expect(shop.get_by_role('button',name='Sign in',exact=True)).to_be_visible()
+        assert shop_context.request.get(origin+'/api/v1/shop/overview').status == 401
+        assert not page_errors, page_errors
+        browser.close()
+    print('PASS: separate dashboards, administrator MFA, approval, sandbox credits, mobile layout and logout',flush=True)
