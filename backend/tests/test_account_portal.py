@@ -126,3 +126,45 @@ def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,mon
         totals=platform(user=None,db=db)['collection_totals_by_currency']['USD']
     assert totals['verified' if live else 'sandbox']['gross_minor']==100
     assert totals['sandbox' if live else 'verified']['gross_minor']==0
+
+
+def test_creem_pro_plus_prepaid_term_uses_verified_product(client, monkeypatch):
+    from app import creem
+    from app.billing import seed_plans
+    from app.db import SessionLocal
+
+    user = account(client, 'creem-pro-plus')
+    for key, value in {
+        'app_env': 'hosted-sandbox', 'public_report_base_url': 'https://example.com',
+        'creem_test_api_key': 'creem_test_fixture', 'creem_test_webhook_secret': 'fixture-signing-key',
+        'creem_test_product_id': 'prod_credit', 'creem_test_pro_plus_product_id': 'prod_proplus',
+    }.items():
+        monkeypatch.setattr(settings, key, value)
+    with SessionLocal.begin() as db:
+        seed_plans(db)
+
+    checkout = {'id': 'ch_proplus', 'mode': 'test', 'product': 'prod_proplus', 'units': 1, 'status': 'pending'}
+
+    def transport(self, method, path, **kwargs):
+        if path == '/v1/products':
+            assert kwargs['params']['product_id'] == 'prod_proplus'
+            return {'id':'prod_proplus','billing_type':'onetime','currency':'USD','price':723,'mode':'test'}
+        if method == 'POST':
+            assert kwargs['json']['product_id'] == 'prod_proplus'
+            checkout['request_id'] = kwargs['json']['request_id']
+            return checkout | {'checkout_url':'https://creem.io/test/checkout/prod_proplus/session'}
+        return checkout
+
+    monkeypatch.setattr(creem.CreemPaymentProvider, '_request', transport)
+    order = client.post('/api/v1/payments/create', headers=user, json={
+        'plan_id':'creem-pro-plus-30d-v1','provider':'creem','idempotency_key':'fixture-pro-plus'}).json()
+    assert order['kind'] == 'SUBSCRIPTION_PURCHASE'
+    assert client.get('/api/v1/subscriptions/current', headers=user).json() is None
+    checkout.update(status='completed', order={'type':'onetime','status':'paid','product':'prod_proplus',
+                                             'amount':723,'currency':'USD'})
+    for _ in range(2):
+        result = client.post(f"/api/v1/payments/{order['id']}/reconcile", headers=user).json()
+        assert result['status'] == 'PAID'
+    sub = client.get('/api/v1/subscriptions/current', headers=user).json()
+    assert sub['report_limit'] == 150
+    assert len(client.get('/api/v1/subscriptions/history', headers=user).json()) == 1
