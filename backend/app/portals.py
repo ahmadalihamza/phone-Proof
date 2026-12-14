@@ -64,9 +64,9 @@ def options(request:Request):
 
 
 def dashboard_origin(request: Request) -> str:
-    # Render terminates HTTPS. The sandbox has one pinned hostname and never
+    # Hosted ingress terminates HTTPS. The sandbox pins its public origin and never
     # derives its browser security origin from a forwarded header.
-    if settings.app_env == 'render-sandbox':
+    if settings.hosted_sandbox:
         return settings.public_report_base_url.rstrip('/')
     return str(request.base_url).rstrip('/')
 

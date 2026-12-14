@@ -72,12 +72,16 @@ class Settings(BaseSettings):
         return value
 
     @property
+    def hosted_sandbox(self):
+        return self.app_env in ('render-sandbox', 'hosted-sandbox')
+
+    @property
     def hosted(self):
-        return self.app_env in ('production', 'render-sandbox')
+        return self.app_env == 'production' or self.hosted_sandbox
 
     @property
     def evidence_storage_enabled(self):
-        return self.app_env != 'render-sandbox' or bool(self.s3_bucket)
+        return not self.hosted_sandbox or bool(self.s3_bucket)
 
     @model_validator(mode='after')
     def secure_production(self):
@@ -102,8 +106,8 @@ class Settings(BaseSettings):
                 raise ValueError('Production requires provisioned signing key; development payments prohibited')
             if self.app_env == 'production' and not self.s3_bucket:
                 raise ValueError('Production requires private S3-compatible object storage')
-            if self.app_env == 'render-sandbox' and self.safepay_environment != 'sandbox':
-                raise ValueError('Render sandbox requires test-mode payments')
+            if self.hosted_sandbox and self.safepay_environment != 'sandbox':
+                raise ValueError('Hosted sandbox requires test-mode payments')
             try:
                 mfa_key = bytes.fromhex(self.mfa_encryption_key)
             except ValueError:
