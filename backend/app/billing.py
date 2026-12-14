@@ -243,6 +243,8 @@ def plans(db=Depends(get_db, scope='function')):
         notice = 'Safepay sandbox active — test cards only'
     elif safepay_configured():
         notice = 'Safepay live payments active'
+    elif 'creem' in providers:
+        notice = 'Creem Test Mode active — test cards only'
     elif settings.app_env == 'development' and settings.development_payments:
         notice = 'DEVELOPMENT PAYMENT — NOT REAL MONEY'
     else:

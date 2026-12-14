@@ -4,6 +4,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import logging
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,6 +15,7 @@ from .payment_providers import InvalidWebhook, PaymentObservation, ProviderUnava
 PLAN_ID = 'creem-usd-test-v1'
 PRICE = Decimal('1.00')
 CURRENCY = 'USD'
+logger = logging.getLogger(__name__)
 
 
 def configured():
@@ -63,6 +65,12 @@ class CreemTestProvider:
         product_id = product.get('id') if isinstance(product, dict) else product
         if (record.get('id') != reference or product_id != settings.creem_test_product_id
                 or record.get('units') != 1 or not isinstance(record.get('request_id'), str)):
+            logger.warning(
+                'Creem test checkout retrieval mismatch: reference_match=%s product_match=%s single_unit=%s '
+                'units_missing=%s request_key_present=%s',
+                record.get('id') == reference, product_id == settings.creem_test_product_id,
+                record.get('units') == 1, 'units' not in record, isinstance(record.get('request_id'), str),
+            )
             raise ProviderUnavailable('Creem checkout did not match this offer')
         return record
 
@@ -70,9 +78,12 @@ class CreemTestProvider:
         record = self._checkout(reference)
         value = record.get('checkout_url')
         if not isinstance(value, str) or record['request_id'] != transaction_id:
+            logger.warning('Creem test checkout link unavailable: has_url=%s request_key_matches=%s',
+                           isinstance(value, str), record['request_id'] == transaction_id)
             raise ProviderUnavailable('Creem checkout link was unavailable')
         url = urlsplit(value)
         if url.scheme != 'https' or url.netloc not in ('checkout.creem.io', 'test-checkout.creem.io'):
+            logger.warning('Creem test checkout returned an unexpected URL origin')
             raise ProviderUnavailable('Creem returned an unexpected checkout host')
         return value
 
