@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     creem_test_api_key: str = ''
     creem_test_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
     creem_test_webhook_secret: str = ''
+    creem_live_enabled: bool = False
+    creem_live_api_key: str = ''
+    creem_live_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_live_webhook_secret: str = ''
 
     @field_validator('safepay_environment')
     @classmethod
@@ -77,6 +81,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def secure_production(self):
+        if self.creem_live_enabled and (
+            self.app_env != 'production' or not self.creem_live_api_key.startswith('creem_')
+            or self.creem_live_api_key.startswith('creem_test_') or not self.creem_live_product_id
+            or self.creem_live_product_id == self.creem_test_product_id
+            or not self.creem_live_webhook_secret.strip()
+            or self.creem_live_webhook_secret == self.creem_test_webhook_secret
+        ):
+            raise ValueError('Live Creem requires production and separate live credentials and product')
         if self.hosted:
             hosts=[value.strip() for value in self.allowed_hosts.split(',') if value.strip()]
             if not hosts or '*' in hosts:

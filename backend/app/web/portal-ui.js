@@ -89,7 +89,7 @@ export function when(value) {
 }
 export const label = value => String(value || "—").toLowerCase().replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 export const badge = value => el("span",label(value),"badge");
-export const money = minor => new Intl.NumberFormat("en-PK",{style:"currency",currency:"PKR",maximumFractionDigits:2}).format(minor / 100);
+export const money = (minor, currency = "PKR") => new Intl.NumberFormat("en-PK",{style:"currency",currency,maximumFractionDigits:2}).format(minor / 100);
 export function table(headings, rows, empty = "No records yet.") {
   if (!rows.length) return el("p",empty,"empty");
   const wrap = el("div",null,"scroll"), t = el("table"), hr = t.createTHead().insertRow();

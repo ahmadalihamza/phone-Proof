@@ -92,7 +92,7 @@ internal fun PlatformAccount(vm: InspectionViewModel, session: ScreenSession, se
     val enabled = !busy && !loading
     when (section) {
         "credits" -> PersonalCredits(value, enabled, session, onHostedCheckout = { plan, key, provider, onCreated ->
-            action("Opening test checkout") {
+            action("Opening checkout") {
                 val tx = JSONObject(call("payments/create", "POST", JSONObject()
                     .put("plan_id", plan).put("provider", provider).put("idempotency_key", key)))
                 val txId = tx.getString("id")
@@ -112,7 +112,7 @@ internal fun PlatformAccount(vm: InspectionViewModel, session: ScreenSession, se
                 }
             }
         }, onOpenSafepayAgain = { txId ->
-            action("Reopening test checkout") {
+            action("Reopening checkout") {
                 val res = JSONObject(call("payments/$txId/checkout-url", "POST"))
                 val url = res.optString("checkout_url")
                 withContext(Dispatchers.Main) {
@@ -195,6 +195,8 @@ private fun PersonalCredits(value: JSONObject, enabled: Boolean, session: Screen
         (0 until providers.length()).any { providers.getString(it) == "safepay" }
     val creem = pk.phoneproof.app.BuildConfig.DEBUG &&
         (0 until providers.length()).any { providers.getString(it) == "creem" }
+    val creemLive = pk.phoneproof.app.BuildConfig.DIRECT_CREEM_CHECKOUT &&
+        (0 until providers.length()).any { providers.getString(it) == "creem_live" }
     var pending by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
     var key by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
     var pendingSafepayTx by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
@@ -214,7 +216,7 @@ private fun PersonalCredits(value: JSONObject, enabled: Boolean, session: Screen
     Text(wallet.getInt("balance").toString()+" report credits",style=MaterialTheme.typography.titleLarge)
     if (pendingSafepayTx != null) {
         QuietCard {
-            Text("Test payment pending", style = MaterialTheme.typography.titleMedium)
+            Text("Payment pending", style = MaterialTheme.typography.titleMedium)
             Text("Complete checkout in your browser, then tap Check payment.", style = MaterialTheme.typography.bodySmall)
             Button(enabled = enabled, onClick = {
                 pendingSafepayTx?.let { txId -> onVerifySafepay(txId) { pendingSafepayTx = null } }
@@ -224,12 +226,13 @@ private fun PersonalCredits(value: JSONObject, enabled: Boolean, session: Screen
             }) { Text("Reopen checkout") }
         }
     }
-    if (!sandbox && !safepay && !creem) Text("Purchases are unavailable on this server.")
+    if (!sandbox && !safepay && !creem && !creemLive) Text("Purchases are unavailable on this server.")
     for (idx in 0 until offers.length()) {
         val offer = offers.getJSONObject(idx)
         val plan = offer.getString("id")
-        val isCreem = offer.optString("provider")=="creem"
-        if(isCreem && !creem) continue
+        val provider = offer.optString("provider")
+        val isCreem = provider == "creem" || provider == "creem_live"
+        if ((provider == "creem" && !creem) || (provider == "creem_live" && !creemLive)) continue
         val price = BigDecimal.valueOf(offer.getLong("amount_minor"),2).stripTrailingZeros().toPlainString()
         QuietCard {
             Text(offer.getString("name"),style=MaterialTheme.typography.titleMedium)
@@ -237,9 +240,13 @@ private fun PersonalCredits(value: JSONObject, enabled: Boolean, session: Screen
             if ((safepay || isCreem) && pendingSafepayTx==null) {
                 Button(enabled=enabled,onClick={
                     val idempotency=UUID.randomUUID().toString()
-                    onHostedCheckout(plan,idempotency,if(isCreem) "creem" else "safepay") { txId -> pendingSafepayTx=txId }
+                    onHostedCheckout(plan,idempotency,if(isCreem) provider else "safepay") { txId -> pendingSafepayTx=txId }
                 },modifier=Modifier.fillMaxWidth()) {
-                    Text(if(isCreem) "Pay with Creem in test mode" else "Buy with Safepay (Sandbox)")
+                    Text(when (provider) {
+                        "creem" -> "Pay with Creem in test mode"
+                        "creem_live" -> "Pay with Creem"
+                        else -> "Buy with Safepay (Sandbox)"
+                    })
                 }
             }
             if (sandbox && !isCreem && pending==null) OutlinedButton(enabled=enabled,onClick={

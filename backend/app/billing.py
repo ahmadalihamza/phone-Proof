@@ -246,6 +246,8 @@ def plans(db=Depends(get_db, scope='function')):
         notice = 'Safepay live payments active'
     elif 'creem' in providers:
         notice = 'Creem Test Mode active — test cards only'
+    elif 'creem_live' in providers:
+        notice = 'Creem checkout available in USD'
     elif settings.app_env == 'development' and settings.development_payments:
         notice = 'DEVELOPMENT PAYMENT — NOT REAL MONEY'
     else:

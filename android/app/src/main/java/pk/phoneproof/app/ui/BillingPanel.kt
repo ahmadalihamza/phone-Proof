@@ -280,13 +280,15 @@ private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Uni
                     }}) { Text("Request refund review") }
                 }
                 if(t.getString("status")=="PENDING") {
-                    if(t.getString("provider")=="safepay") {
-                        Button(enabled=busy==null,onClick={vm.action("Opening Safepay checkout") {
+                    val provider = t.getString("provider")
+                    if ((BuildConfig.DEBUG && provider in setOf("safepay", "creem")) ||
+                        (BuildConfig.DIRECT_CREEM_CHECKOUT && provider == "creem_live")) {
+                        Button(enabled=busy==null,onClick={vm.action("Opening checkout") {
                             val response=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$id/checkout-url","POST")) }
                             session.requireCurrent(vm)
                             val url=response.optString("checkout_url")
                             if(url.isNotBlank()) onLaunchSafepay(id,url)
-                        }},modifier=Modifier.fillMaxWidth()) { Text("Open Safepay checkout") }
+                        }},modifier=Modifier.fillMaxWidth()) { Text("Open checkout") }
                     }
                     TextButton(enabled=busy==null,onClick={vm.action("Checking payment status") {
                         withContext(Dispatchers.IO) { api.call("payments/$id/reconcile","POST") };session.requireCurrent(vm);refresh++;onChanged()

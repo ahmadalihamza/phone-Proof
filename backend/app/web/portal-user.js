@@ -171,12 +171,13 @@ async function billing(root) {
 
   const offersGrid = el("div", null, "grid");
   for (const o of offersResp.offers || []) {
-    if (o.provider === "creem") {
-      const testPrice = new Intl.NumberFormat("en", {style:"currency", currency:o.currency}).format(o.amount_minor/100);
-      offersGrid.append(panel(o.name, el("h3",testPrice), button("Pay with Creem in test mode",()=>{
+    if (["creem", "creem_live"].includes(o.provider)) {
+      const test = o.provider === "creem";
+      const price = money(o.amount_minor, o.currency);
+      offersGrid.append(panel(o.name, el("h3",price), button(test ? "Pay with Creem in test mode" : "Pay with Creem",()=>{
         const idempotency_key = crypto.randomUUID();
-        decide("Start Creem test checkout", "1 report credit · "+testPrice+" · test funds", async()=>{
-          const tx=await request("payments/create",{provider:"creem",plan_id:o.id,idempotency_key});
+        decide(test ? "Start Creem test checkout" : "Buy a report credit", "1 report credit · "+price+(test ? " · test funds" : ""), async()=>{
+          const tx=await request("payments/create",{provider:o.provider,plan_id:o.id,idempotency_key});
           if (tx.checkout_url) location.assign(tx.checkout_url);
           else notice("Order pending. Open Payments & receipts to continue.");
         });
@@ -263,8 +264,8 @@ async function payments(root) {
   const txRows = rows.map(t => {
     const actions = group();
     if (t.status === "PENDING") {
-      if (t.provider === "safepay" || t.provider === "creem") {
-        actions.append(button("Open "+label(t.provider)+" test checkout", async () => {
+      if (["safepay", "creem", "creem_live"].includes(t.provider)) {
+        actions.append(button(t.provider === "creem_live" ? "Open Creem checkout" : "Open test checkout", async () => {
           const res = await request("payments/" + t.id + "/checkout-url", {});
           if (res.checkout_url) {
             location.assign(res.checkout_url);
@@ -281,7 +282,7 @@ async function payments(root) {
         actions.append(button("Cancel sandbox", () => decide("Cancel sandbox order", "Close order without granting access.", () => request("payments/" + t.id + "/development-settle", {outcome: "CANCELLED"})), "quiet"));
       }
     }
-    if (t.status === "PAID" && !["creem","safepay"].includes(t.provider)) {
+    if (t.status === "PAID" && !["creem","creem_live","safepay"].includes(t.provider)) {
       actions.append(button("Request refund", () => decide("Request refund", "An administrator will review your request.", reason => request("transactions/" + t.id + "/refund", {reason}), true), "quiet"));
     }
     if (["PAID", "REFUNDED"].includes(t.status)) {

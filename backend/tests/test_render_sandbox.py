@@ -19,6 +19,10 @@ def test_sandbox_requires_hosted_security_and_test_payments(tmp_path):
     for overrides in ({'allowed_hosts': '*'}, {'development_payments': True}, {'safepay_environment': 'production'}):
         with pytest.raises(ValueError):
             Settings(app_env='render-sandbox', **(secure | overrides))
+    with pytest.raises(ValueError, match='Live Creem requires production'):
+        Settings(app_env='render-sandbox', **secure, creem_live_enabled=True,
+                 creem_live_api_key='creem_fixture', creem_live_product_id='prod_fixture',
+                 creem_live_webhook_secret='fixture-only')
     with pytest.raises(ValueError, match='private S3'):
         Settings(app_env='production', **secure)
 

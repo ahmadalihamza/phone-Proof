@@ -18,9 +18,10 @@ from .payment_providers import (HostedCheckout, PaymentRequest, ProviderUnavaila
 
 
 def create_checkout(db, user, data, renewal_of=None):
-    from .creem import PLAN_ID, PRICE, CURRENCY
-    if (data.provider=='creem')!=(data.plan_id==PLAN_ID):
-        raise HTTPException(422,'Creem test mode applies only to its USD credit offer')
+    from .creem import OFFER_PROVIDERS, PRICE, CURRENCY
+    creem_provider = OFFER_PROVIDERS.get(data.plan_id)
+    if (creem_provider or data.provider in OFFER_PROVIDERS.values()) and creem_provider != data.provider:
+        raise HTTPException(422,'Use the payment method for this Creem USD credit offer')
     lock_account(db, user)
     adapter = get_provider(data.provider, db)
     inspection_id = str(data.inspection_id) if data.inspection_id else None
@@ -40,7 +41,7 @@ def create_checkout(db, user, data, renewal_of=None):
     plan = db.get(Plan, data.plan_id)
     if not plan or not plan.active:
         raise HTTPException(422, 'Plan unavailable')
-    if data.provider=='creem' and (plan.price!=PRICE or plan.currency!=CURRENCY or plan.report_limit!=1 or plan.period_days):
+    if creem_provider and (plan.price!=PRICE or plan.currency!=CURRENCY or plan.report_limit!=1 or plan.period_days):
         raise HTTPException(409,'Creem USD credit offer has inconsistent terms')
     from .shop_models import CreditOffer
     from .credits import wallet_for
@@ -136,23 +137,27 @@ def initiate_checkout(db, user, transaction, adapter):
     if not attempt:
         # Historical purchases have separate review/recovery rules.
         return
-    snapshot = transaction.plan_snapshot or {}
     try:
-        created = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
-            transaction.currency, snapshot.get('name', transaction.plan_id)))
-        reference = created.reference if isinstance(created, HostedCheckout) else created
-        if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
-            raise ProviderUnavailable('Invalid provider reference')
-        transaction.provider_reference = reference
-        attempt.provider_reference = reference
-        if isinstance(created, HostedCheckout):
-            attempt.checkout_url = created.url
+        create_provider_checkout(transaction, attempt, adapter)
         attempt.last_error = None
     except ProviderUnavailable:
         # Do not roll back a possibly accepted payment initiation. The worker
         # retries creation with the SAME transaction ID, then verifies settlement.
         attempt.last_error = 'PROVIDER_UNAVAILABLE'
     db.flush()
+
+
+def create_provider_checkout(transaction, attempt, adapter):
+    snapshot = transaction.plan_snapshot or {}
+    created = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
+        transaction.currency, snapshot.get('name', transaction.plan_id)))
+    reference = created.reference if isinstance(created, HostedCheckout) else created
+    if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
+        raise ProviderUnavailable('Invalid provider reference')
+    transaction.provider_reference = reference
+    attempt.provider_reference = reference
+    if isinstance(created, HostedCheckout):
+        attempt.checkout_url = created.url
 
 
 def ensure_development_attempt(db, transaction):
@@ -235,13 +240,7 @@ def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=No
         return
     try:
         if not attempt.provider_reference:
-            snapshot = transaction.plan_snapshot or {}
-            reference = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
-                transaction.currency, snapshot.get('name', transaction.plan_id)))
-            if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
-                raise ProviderUnavailable('Invalid provider reference')
-            attempt.provider_reference = reference
-            transaction.provider_reference = reference
+            create_provider_checkout(transaction, attempt, adapter)
             db.flush()
         observation = adapter.verify_payment(attempt.provider_reference)
     except ProviderUnavailable:

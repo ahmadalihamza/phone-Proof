@@ -2,6 +2,7 @@ import {activityPanel, request, button, link, panel, stats, group, when, label, 
 
 export const adminPages={overview:"Overview",shops:"Shop applications",inspections:"Inspections",reports:"Reports",users:"Accounts",subscriptions:"Subscriptions",packages:"Packages",payments:"Payments",audit:"Audit history",support:"Support",settings:"System settings"};
 const choice=(key,title,values)=>field(key,title,{choices:[["","All"],...values.map(s=>[s,label(s)])]});
+const providerName=p=>({creem:"Creem Test Mode",creem_live:"Creem Live",development:"Development sandbox",safepay:"Safepay Sandbox"})[p] || label(p);
 function shopActions(s) {
   const actions=group();
   const change=(title,status,reason)=>button(title,()=>decide(title,s.name+" · "+s.city,r=>request("admin/shops/"+s.id+"/decision",{status,reason:r}),reason));
@@ -16,17 +17,17 @@ async function overview(root) {
   root.append(stats([["Accounts",base.users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
     panel("Applications awaiting review",table(["Shop","City","Submitted","Review"],shops.slice(0,5).map(s=>[s.name,s.city,when(s.created_at),shopActions(s)]),"All applications have been reviewed.")),
     activity,
-    panel("Settlements",table(["Environment","Gross","Refunds","Net collected"],Object.entries(p.collection_totals).map(([name,amounts])=>[
-      name==="sandbox"?"Development sandbox":"Verified providers",money(amounts.gross_minor),money(amounts.refunded_minor),money(amounts.net_collected_minor)
-    ]))),
-    panel("Payments",table(["Provider","Status","Orders","PKR total"],p.transactions.map(t=>[t.provider==="development"?"Development sandbox":t.provider,badge(t.status),t.orders,money(t.amount_minor)]),"No payment activity.")),
+    panel("Settlements",table(["Environment","Currency","Gross","Refunds","Net collected"],Object.entries(p.collection_totals_by_currency).sort().flatMap(([currency,totals])=>Object.entries(totals).map(([name,amounts])=>[
+      name==="sandbox"?"Sandbox":"Live",currency,money(amounts.gross_minor,currency),money(amounts.refunded_minor,currency),money(amounts.net_collected_minor,currency)
+    ])))),
+    panel("Payments",table(["Provider","Status","Orders","Total"],p.transactions.map(t=>[providerName(t.provider),badge(t.status),t.orders,money(t.amount_minor,t.currency)]),"No payment activity.")),
     panel("Credit movements",table(["Entry","Quantity"],Object.entries(p.credit_movements).map(([k,v])=>[label(k),v]),"No credit movements.")),
     panel("Recent activity",table(["Action","Time"],audit.slice(0,6).map(a=>[label(a.event),when(a.created_at)]),"No audit events.")));
 }
 async function packages(root) {
   const [rows, plans] = await Promise.all([request("admin/credit-offers"), request("admin/plans")]);
   root.append(panel("Package versions",table(["Package","Version","Audience","Price","Credits","Availability",""],rows.map(o=>[
-    o.name,o.id,label(o.audience),money(o.amount_minor),o.quantity,o.active?"Available":"Hidden",
+    o.name,o.id,label(o.audience),money(o.amount_minor,o.currency),o.quantity,o.active?"Available":"Hidden",
     button(o.active?"Deactivate":"Activate",()=>decide(o.active?"Deactivate package":"Activate package",o.name,()=>request("admin/credit-offers/"+o.id+"/availability",{active:!o.active})))
   ]))));
   root.append(button("Create package version",()=>dialog("New package version",form([
@@ -63,7 +64,7 @@ function inspections(root,reports) {
 async function payments(root) {
   const b=await request("admin/billing");
   root.append(panel("Recent orders",table(["Customer","Reference","Provider","Amount","Status","Fulfilment",""],b.transactions.map(t=>[
-    t.user_email || t.user_id,t.provider_reference || t.id,t.provider==="development"?"Development sandbox":label(t.provider),t.currency+" "+t.amount,badge(t.status),
+    t.user_email || t.user_id,t.provider_reference || t.id,providerName(t.provider),t.currency+" "+t.amount,badge(t.status),
     badge(t.fulfillment_status),t.status==="PENDING" ? button("Reconcile",async()=>{
       const result=await request("admin/payments/"+t.id+"/reconcile",{});
       await refresh();

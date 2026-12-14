@@ -109,6 +109,8 @@ def available_providers() -> list[str]:
         providers.append('safepay')
     if configured():
         providers.append('creem')
+    if configured('creem_live'):
+        providers.append('creem_live')
     if settings.app_env == 'development' and settings.development_payments:
         providers.append('development')
     return providers
@@ -302,9 +304,11 @@ class SafepayPaymentProvider:
 
 
 def get_provider(name, db) -> PaymentProvider:
-    from .creem import CreemTestProvider, configured
+    from .creem import CreemPaymentProvider, configured
     if name == 'creem' and configured():
-        return CreemTestProvider()
+        return CreemPaymentProvider()
+    if name == 'creem_live' and configured(name):
+        return CreemPaymentProvider(live=True)
     if name == 'safepay' and safepay_configured():
         return SafepayPaymentProvider()
     if name == 'development' and settings.app_env == 'development' and settings.development_payments:

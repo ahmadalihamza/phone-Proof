@@ -21,6 +21,7 @@ android {
         val configuredApi = providers.gradleProperty("apiBaseUrl").getOrElse("")
         require(!configuredApi.contains('"') && !configuredApi.contains('\\') && configuredApi.none { it.isISOControl() }) { "Invalid apiBaseUrl" }
         buildConfigField("String", "API_BASE_URL", "\"$configuredApi\"")
+        buildConfigField("boolean", "DIRECT_CREEM_CHECKOUT", "false")
     }
     testBuildType = providers.gradleProperty("deviceTestBuildType").getOrElse("debug")
     buildTypes {
@@ -57,6 +58,13 @@ android {
                 }
             }
         }
+        create("direct") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".direct"
+            matchingFallbacks += listOf("release")
+            manifestPlaceholders["appLabel"] = "PhoneProof Direct"
+            buildConfigField("boolean", "DIRECT_CREEM_CHECKOUT", "true")
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -74,7 +82,7 @@ tasks.register("verifyReleaseConfiguration") {
         }
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn("verifyReleaseConfiguration") }
+tasks.matching { it.name in setOf("preReleaseBuild", "preDirectBuild") }.configureEach { dependsOn("verifyReleaseConfiguration") }
 kapt { arguments { arg("room.schemaLocation", "$projectDir/schemas") } }
 dependencies {
     implementation(project(":diagnostics"))

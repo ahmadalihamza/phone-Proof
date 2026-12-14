@@ -53,35 +53,42 @@ def test_safepay_requires_sandbox_and_independent_tracker_confirmation(monkeypat
         provider.refund_payment('track_fixture', observation.amount, 'PKR', order)
 
 
-def test_creem_test_checkout_requires_verified_order_and_grants_one_credit(client,monkeypatch):
+@pytest.mark.parametrize('live', [False, True])
+def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,monkeypatch,live):
     from app import creem
     from app.credits import seed_offers
     from app.db import SessionLocal
     from app.payment_providers import get_provider
 
     user=account(client,'creem-fixture')
+    provider='creem_live' if live else 'creem'
+    environment='live' if live else 'test'
+    mode='prod' if live else 'test'
     for key,value in {
-        'creem_test_api_key':'test-key','creem_test_product_id':'prod_fixture',
-        'creem_test_webhook_secret':'fixture-signing-key','public_report_base_url':'https://example.com',
+        f'creem_{environment}_api_key':'creem_fixture',f'creem_{environment}_product_id':'prod_fixture',
+        f'creem_{environment}_webhook_secret':'fixture-signing-key','public_report_base_url':'https://example.com',
     }.items():
         monkeypatch.setattr(settings,key,value)
+    if live:
+        monkeypatch.setattr(settings,'app_env','production')
+        monkeypatch.setattr(settings,'creem_live_enabled',True)
     with SessionLocal.begin() as db:
         seed_offers(db)
 
-    checkout={'id':'ch_fixture','mode':'test','product':'prod_fixture','units':1,'status':'pending'}
-    checkout_url='https://www.creem.io/test/checkout/ch_fixture'
+    checkout={'id':'ch_fixture','mode':mode,'product':'prod_fixture','units':1,'status':'pending'}
+    checkout_url='https://www.creem.io/'+('' if live else 'test/')+'checkout/ch_fixture'
     def transport(self,method,path,**kwargs):
         if path=='/v1/products':
-            return {'id':'prod_fixture','billing_type':'onetime','currency':'USD','price':100,'mode':'test'}
+            return {'id':'prod_fixture','billing_type':'onetime','currency':'USD','price':100,'mode':mode,'tax_mode':'inclusive'}
         if method=='POST':
             checkout['request_id']=kwargs['json']['request_id']
             return checkout | {'checkout_url':checkout_url}
         return checkout
-    monkeypatch.setattr(creem.CreemTestProvider,'_request',transport)
-    assert isinstance(get_provider('creem',None),creem.CreemTestProvider)
+    monkeypatch.setattr(creem.CreemPaymentProvider,'_request',transport)
+    assert get_provider(provider,None).mode == mode
     api='/api/v1'
     url=api+'/payments/create'
-    body={'plan_id':creem.PLAN_ID,'provider':'creem','idempotency_key':'fixture-creem-order'}
+    body={'plan_id':creem.LIVE_PLAN_ID if live else creem.PLAN_ID,'provider':provider,'idempotency_key':'fixture-creem-order'}
     assert client.post(url,headers=user,json=body|{'plan_id':'individual-v1'}).status_code==422
     assert client.post(url,headers=user,json=body|{'provider':'development'}).status_code==422
     response=client.post(url,headers=user,json=body)
@@ -93,18 +100,29 @@ def test_creem_test_checkout_requires_verified_order_and_grants_one_credit(clien
     wallet=api+'/credits/wallet'
     assert client.get(wallet,headers=user).json()['balance']==0
     checkout.update(status='completed',order={'type':'onetime','status':'paid','product':'prod_fixture',
-                                              'amount':101,'currency':'USD'})
+                                              'amount':101,'amount_paid':100,'currency':'USD'})
     event={'id':'evt_fixture','eventType':'checkout.completed','created_at':int(time.time()*1000),'object':checkout}
     def deliver(event):
         raw=json.dumps(event).encode()
         sig=hmac.new(b'fixture-signing-key',raw,hashlib.sha256).hexdigest()
-        return client.post(api+'/payments/webhooks/creem',content=raw,headers={'creem-signature':sig})
+        return client.post(api+'/payments/webhooks/'+provider,content=raw,headers={'creem-signature':sig})
+    assert deliver(event|{'object':checkout|{'mode':'test' if live else 'prod'}}).status_code==401
     assert deliver(event).status_code==503
     assert client.get(wallet,headers=user).json()['balance']==0
     checkout['order']['amount']=100
+    if live:
+        checkout['order']['amount_paid']=99
+        assert deliver(event).status_code==503
+        assert client.get(wallet,headers=user).json()['balance']==0
+        checkout['order']['amount_paid']=100
     event['id']='evt_paid_fixture'
     for _ in range(2):
         response=deliver(event)
         assert response.status_code==200,response.text
     assert client.get(wallet,headers=user).json()['balance']==1
-    assert client.get(f"{api}/transactions/{tx['id']}/receipt",headers=user).json()['document']['development']
+    assert client.get(f"{api}/transactions/{tx['id']}/receipt",headers=user).json()['document']['development'] is not live
+    with SessionLocal.begin() as db:
+        from app.operations import platform
+        totals=platform(user=None,db=db)['collection_totals_by_currency']['USD']
+    assert totals['verified' if live else 'sandbox']['gross_minor']==100
+    assert totals['sandbox' if live else 'verified']['gross_minor']==0
