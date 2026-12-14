@@ -71,7 +71,7 @@ def check_storage():
                     client.delete_object(Bucket=settings.s3_bucket,Key=key)
             finally:
                 client.close()
-    elif settings.app_env=='production':
+    elif settings.hosted:
         raise RuntimeError('Private object storage is required')
     else:
         directory=Path(settings.media_dir)
@@ -103,7 +103,7 @@ async def dependency_status(redis_client,database_probe=None):
 
     async def redis_status():
         if not settings.redis_url:
-            return 'unavailable' if settings.app_env=='production' else 'not_configured'
+            return 'unavailable' if settings.hosted else 'not_configured'
         if redis_client is None:
             return 'unavailable'
         async def ping():
@@ -112,6 +112,11 @@ async def dependency_status(redis_client,database_probe=None):
         return await checked(ping)
 
     database_check=database_probe.check if database_probe is not None else check_database
-    values=await asyncio.gather(checked(database_check,True),redis_status(),checked(check_storage,True),checked(check_signing,True))
+    async def storage_status():
+        if not settings.evidence_storage_enabled:
+            return 'not_configured'
+        return await checked(check_storage,True)
+
+    values=await asyncio.gather(checked(database_check,True),redis_status(),storage_status(),checked(check_signing,True))
     checks=dict(zip(('database','redis','storage','signing'),values))
     return all(value in ('reachable','not_configured') for value in values),checks

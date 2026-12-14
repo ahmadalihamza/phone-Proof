@@ -162,7 +162,7 @@ class Redemption(Base):
 
 def seed_plans(db):
     # Development offers only. Production pricing must be explicitly provisioned by admin.
-    if settings.app_env != 'production' and not db.get(Plan,'report'):
+    if not settings.hosted and not db.get(Plan,'report'):
         db.add_all([Plan(id='report',name='One verified report (development price)',price=Decimal('299.00'),report_limit=1,period_days=0),
                     Plan(id='dealer',name='Dealer monthly (development price)',price=Decimal('2999.00'),report_limit=30,period_days=30)])
 

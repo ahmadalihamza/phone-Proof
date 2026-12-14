@@ -67,9 +67,17 @@ class Settings(BaseSettings):
                     return 'postgresql+psycopg://'+value[len(native):]
         return value
 
+    @property
+    def hosted(self):
+        return self.app_env in ('production', 'render-sandbox')
+
+    @property
+    def evidence_storage_enabled(self):
+        return self.app_env != 'render-sandbox' or bool(self.s3_bucket)
+
     @model_validator(mode='after')
     def secure_production(self):
-        if self.app_env == 'production':
+        if self.hosted:
             hosts=[value.strip() for value in self.allowed_hosts.split(',') if value.strip()]
             if not hosts or '*' in hosts:
                 raise ValueError('Production requires specific ALLOWED_HOSTS; a blanket wildcard is prohibited')
@@ -80,8 +88,10 @@ class Settings(BaseSettings):
                 raise ValueError('Production requires HTTPS PUBLIC_REPORT_BASE_URL and REDIS_URL')
             if self.development_payments or not Path(self.signing_key_path).is_file():
                 raise ValueError('Production requires provisioned signing key; development payments prohibited')
-            if not self.s3_bucket:
+            if self.app_env == 'production' and not self.s3_bucket:
                 raise ValueError('Production requires private S3-compatible object storage')
+            if self.app_env == 'render-sandbox' and self.safepay_environment != 'sandbox':
+                raise ValueError('Render sandbox requires test-mode payments')
             try:
                 mfa_key = bytes.fromhex(self.mfa_encryption_key)
             except ValueError:

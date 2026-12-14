@@ -1,0 +1,43 @@
+# Zero-cost, disposable HTTPS environment for APK acceptance with test accounts.
+services:
+  - type: web
+    name: phoneproof-sandbox
+    runtime: docker
+    region: singapore
+    plan: free
+    autoDeployTrigger: "off"
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.render_sandbox
+    healthCheckPath: /ready
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: phoneproof-sandbox-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: phoneproof-sandbox-cache
+          type: keyvalue
+          property: connectionString
+      - key: PHONEPROOF_SANDBOX_SEED
+        generateValue: true
+      - key: REDIS_MAX_CONNECTIONS
+        value: "12"
+      - key: CREEM_TEST_PRODUCT_ID
+        value: prod_4zKX6ik0QJUz6BkgpO3ArM
+  - type: keyvalue
+    name: phoneproof-sandbox-cache
+    region: singapore
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+    persistenceMode: "off"
+databases:
+  - name: phoneproof-sandbox-db
+    region: singapore
+    plan: free
+    postgresMajorVersion: "16"
+    databaseName: phoneproof_sandbox
+    user: phoneproof_sandbox
+    ipAllowList: []

@@ -143,6 +143,8 @@ def views():
 
 @router.post('/inspections/{inspection_id}/images',status_code=201)
 def upload(inspection_id:UUID, view:str=Form(...), scanner_device_id:str=Form(...), capture_nonce:str=Form(...), captured_at:datetime=Form(...), file:UploadFile=File(...), user=Depends(current_user),db=Depends(get_db, scope='function')):
+    if not settings.evidence_storage_enabled:
+        raise HTTPException(503, 'Photo evidence storage is unavailable in this sandbox')
     i=owned(db,user,inspection_id)
     if view not in VIEWS:raise HTTPException(422,'Unknown capture view')
     if not i.capture_nonce or not secrets.compare_digest(i.capture_nonce,capture_nonce) or i.scanner_device_id!=scanner_device_id:

@@ -10,6 +10,12 @@
 
 ## First payment test from an APK
 
+### Free HTTPS sandbox on Render
+
+1. Create a Blueprint from `codex/shop-platform`. Set the Blueprint Path to `render.sandbox.yaml` and verify each of the three services is Free before submitting. The Free database expires after 30 days, the web service sleeps after 15 minutes of inactivity and the cache is volatile. Use test accounts and test data. Keep the workspace within its free usage allowance. [Render Free limits](https://render.com/docs/free)
+2. The sandbox starts with the assigned Render HTTPS hostname and private PostgreSQL and Redis connections. It derives stable, sandbox-only keys from a Render-generated secret and applies migrations before opening the HTTP port. Add `GOOGLE_WEB_CLIENT_ID` in Render after registering the exact HTTPS origin in Google, then register the QA package and signing SHA-1. Add the Creem test credentials after creating the webhook below.
+3. Checkout and Google sign-in work independently of photo storage. Without a bucket, the service refuses photo evidence uploads. For a private evidence test, Backblaze B2 includes the first 10 GB of storage. Configure the S3-compatible endpoint, region, private bucket and bucket-scoped key in Render, then verify `/ready` and an upload and readback. Keep production data in a separately provisioned service. [Backblaze B2 pricing](https://www.backblaze.com/cloud-storage/pricing)
+
 ### Creem Test Mode
 
 1. In the [Creem dashboard](https://www.creem.io/dashboard/home), use the existing Test Mode product **PhoneProof Report Credit (Test)**, `prod_4zKX6ik0QJUz6BkgpO3ArM`, for one report credit at USD 1.00. For another store use the same one-time package with tax included in the price. Keep discounts and recurring payments off. The existing PKR catalog remains available.

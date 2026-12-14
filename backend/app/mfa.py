@@ -14,7 +14,7 @@ def encryption_key():
         value=bytes.fromhex(settings.mfa_encryption_key)
         if len(value)!=32:raise ValueError('MFA_ENCRYPTION_KEY must be 64 hex characters')
         return value
-    if settings.app_env=='production':raise ValueError('Production admin MFA requires MFA_ENCRYPTION_KEY')
+    if settings.hosted:raise ValueError('Production admin MFA requires MFA_ENCRYPTION_KEY')
     path=Path('runtime/mfa-encryption-key')
     if not path.exists():
         try:

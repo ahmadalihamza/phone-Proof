@@ -60,7 +60,15 @@ def payment_return(provider:str='safepay',transaction_id:str='',tracker:str='',c
 @router.get('/web/auth/options')
 def options(request:Request):
     origins={origin.strip().rstrip('/') for origin in settings.google_browser_origins.split(',') if origin.strip()}
-    return {'google_enabled':bool(settings.google_web_client_id and str(request.base_url).rstrip('/') in origins)}
+    return {'google_enabled':bool(settings.google_web_client_id and dashboard_origin(request) in origins)}
+
+
+def dashboard_origin(request: Request) -> str:
+    # Render terminates HTTPS. The sandbox has one pinned hostname and never
+    # derives its browser security origin from a forwarded header.
+    if settings.app_env == 'render-sandbox':
+        return settings.public_report_base_url.rstrip('/')
+    return str(request.base_url).rstrip('/')
 
 
 def revoke_cookie(request,db):
@@ -78,7 +86,7 @@ def web_session(request,response,db,tokens,portal):
     record.expires_at=utcnow()+timedelta(seconds=lifetime)
     browser_token='web.'+secrets.token_urlsafe(48)
     record.token_hash=auth.digest(browser_token)
-    response.set_cookie('pp_web',browser_token,max_age=lifetime,httponly=True,secure=settings.app_env=='production' or request.url.scheme=='https',samesite='strict',path='/')
+    response.set_cookie('pp_web',browser_token,max_age=lifetime,httponly=True,secure=settings.hosted or request.url.scheme=='https',samesite='strict',path='/')
     response.headers['Cache-Control']='no-store'
     return {'role':user.role,'email':user.email}
 
@@ -102,5 +110,5 @@ def google(portal:Literal['shop','user'],request:Request,response:Response,verif
 def logout(request:Request,response:Response,db=DB):
     revoke_cookie(request,db)
     response.delete_cookie('pp_web',path='/',httponly=True,samesite='strict',
-                           secure=settings.app_env=='production' or request.url.scheme=='https')
+                           secure=settings.hosted or request.url.scheme=='https')
     return {'signed_out':True}

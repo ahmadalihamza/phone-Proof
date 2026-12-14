@@ -35,7 +35,7 @@ logger=logging.getLogger(__name__)
 def signing_key():
     path=Path(settings.signing_key_path)
     if not path.exists():
-        if settings.app_env=='production':raise RuntimeError('Missing signing key')
+        if settings.hosted:raise RuntimeError('Missing signing key')
         path.parent.mkdir(parents=True,exist_ok=True)
         key=Ed25519PrivateKey.generate()
         # Exclusive create prevents multiple workers overwriting a signing identity.

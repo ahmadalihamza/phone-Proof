@@ -57,7 +57,7 @@ def current_user(request: Request, credentials: Annotated[HTTPAuthorizationCrede
             if not record or record.used or record.revoked or as_utc(record.expires_at)<=utcnow():
                 raise ValueError()
             user=db.get(User,record.user_id)
-            if not user or user.suspended or (user.role=='system_admin' and (user.mfa_secret or settings.app_env=='production') and not record.mfa):
+            if not user or user.suspended or (user.role=='system_admin' and (user.mfa_secret or settings.hosted) and not record.mfa):
                 raise ValueError()
             return user
         if credentials is None:
@@ -70,7 +70,7 @@ def current_user(request: Request, credentials: Annotated[HTTPAuthorizationCrede
             raise ValueError()
         if claims.get('session_version',0) != user.session_version:
             raise ValueError()
-        if user.role=='system_admin' and (user.mfa_secret or settings.app_env=='production') and not claims.get('mfa'):
+        if user.role=='system_admin' and (user.mfa_secret or settings.hosted) and not claims.get('mfa'):
             raise ValueError()
         return user
     except (jwt.PyJWTError, ValueError):
@@ -109,7 +109,7 @@ def login(data: Credentials, db=Depends(get_db, scope='function')):
         raise HTTPException(401, 'Invalid email or password')
     mfa_ok=False
     if user.role=='system_admin':
-        if settings.app_env=='production' and not user.mfa_secret:
+        if settings.hosted and not user.mfa_secret:
             raise HTTPException(403,'Administrator MFA enrollment required')
         if user.mfa_secret:
             from .mfa import decrypt_secret,validate

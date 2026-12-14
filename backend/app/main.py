@@ -58,8 +58,8 @@ async def lifespan(app):
             await asyncio.to_thread(database_probe.close)
 
 
-app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if settings.app_env!='production' else None)
-if settings.app_env=='production':
+app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if not settings.hosted else None)
+if settings.hosted:
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(',') if host.strip()])
 for router in (auth.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
     app.include_router(router,prefix='/api/v1')
@@ -83,7 +83,7 @@ async def guard(request:Request,call_next):
     request_id=str(uuid.uuid4());started=time.monotonic()
     if request.method not in {'GET','HEAD','OPTIONS'} and (request.url.path.startswith('/web/auth/') or 'pp_web' in request.cookies):
         origin=request.headers.get('origin','')
-        if origin!=str(request.base_url).rstrip('/') or request.headers.get('x-phoneproof-request')!='dashboard':
+        if origin!=portals.dashboard_origin(request) or request.headers.get('x-phoneproof-request')!='dashboard':
             return JSONResponse({'detail':'Same-origin dashboard request required'},status_code=403)
     length=request.headers.get('content-length')
     if request.method=='POST' and request.url.path.endswith('/images') and length is None:
@@ -104,7 +104,7 @@ async def guard(request:Request,call_next):
             key='rate:'+bucket+':'+str(int(now//60))
             count=await client.eval(RATE_SCRIPT,1,key)
         except RedisError:
-            if settings.app_env=='production':return JSONResponse({'detail':'Rate limit service unavailable'},status_code=503)
+            if settings.hosted:return JSONResponse({'detail':'Rate limit service unavailable'},status_code=503)
             count=local_rate_count(bucket,now)
     else:
         count=local_rate_count(bucket,now)
