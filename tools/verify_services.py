@@ -115,7 +115,14 @@ def run_postgresql(binary_directory, output, backup_restore=False):
             resolved = cluster.resolve()
             if resolved.parent != output.resolve() or not resolved.is_relative_to((ROOT / 'output').resolve()):
                 raise ValueError('Refusing to remove a cluster outside the owned output directory')
-            shutil.rmtree(resolved)
+            for attempt in range(8):
+                try:
+                    shutil.rmtree(resolved)
+                    break
+                except PermissionError:
+                    if os.name!='nt' or attempt==7:
+                        raise
+                    time.sleep(min(0.1 * 2 ** attempt, 1))
         (output / 'postgres-result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     return report
 

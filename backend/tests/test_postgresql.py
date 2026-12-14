@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -83,6 +84,46 @@ def test_concurrent_password_signup_reports_duplicate(postgres):
     with ThreadPoolExecutor(max_workers=2) as pool:
         requests=[pool.submit(register) for _ in range(2)]
         assert sorted(request.result(timeout=20) for request in requests)==[201,409]
+
+
+def test_dashboard_signup_login_and_subscription_persist_in_postgresql(postgres, monkeypatch):
+    from app import db, main
+    from .test_platform import create
+    from .test_shop_platform import buy
+
+    engine,sessions=postgres
+    monkeypatch.setattr(db,'SessionLocal',sessions)
+    monkeypatch.setattr(main,'SessionLocal',sessions)
+    monkeypatch.setattr(main,'engine',engine)
+    monkeypatch.setattr(settings,'database_url',engine.url.render_as_string(hide_password=False))
+    origin={'Origin':'http://testserver','X-PhoneProof-Request':'dashboard'}
+    customer={'email':f'portal-{uuid4().hex}@example.com','password':'Postgres-fixture-2026'}
+    administrator={'email':f'operator-{uuid4().hex}@example.com','password':'Postgres-admin-fixture-2026'}
+    with sessions.begin() as session:
+        session.add(User(email=administrator['email'],password_hash=auth.hasher.hash(administrator['password']),
+                         role='system_admin'))
+    main.rate_events.clear()
+    with TestClient(main.app) as browser:
+        assert browser.post('/web/auth/user/register',json=customer,headers=origin).status_code==201
+        identity=browser.get('/api/v1/auth/me').json()
+        with sessions() as session:
+            assert session.get(User,identity['id']).email==customer['email']
+        token=browser.post('/api/v1/auth/login',json=customer,headers=origin).json()['access_token']
+        bearer={'Authorization':'Bearer '+token}|origin
+        create(browser,bearer)
+        order=buy(browser,bearer,'dealer')
+        assert browser.post('/web/auth/logout',json={},headers=origin).status_code==200
+        assert browser.get('/api/v1/account/activity').status_code==401
+        assert browser.post('/web/auth/user/password',json=customer,headers=origin).status_code==200
+        activity=browser.get('/api/v1/account/activity').json()
+        assert activity['stats']['inspections']==1
+        assert activity['active_subscription']['plan_id']=='dealer'
+        assert browser.get('/api/v1/admin/subscriptions').status_code==403
+        assert browser.post('/web/auth/admin/password',json=administrator,headers=origin).status_code==200
+        members=browser.get('/api/v1/admin/users',params={'q':customer['email']}).json()
+        subscriptions=browser.get('/api/v1/admin/subscriptions',params={'q':customer['email'],'status':'ACTIVE'}).json()
+        assert members[0]['id']==identity['id']
+        assert subscriptions[0]['transaction_id']==order['id']
 
 
 def inspection(sessions, owner_id):
