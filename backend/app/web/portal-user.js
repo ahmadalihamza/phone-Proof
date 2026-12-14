@@ -214,7 +214,7 @@ async function billing(root) {
   if (subPlans.length) {
     const planGrid = el("div", null, "grid");
     for (const p of subPlans) {
-      const box = panel(p.name, el("h3", `PKR ${p.price}`), el("p", `${p.report_limit} reports / ${p.period_days} days`));
+      const box = panel(p.name, el("h3", `${p.currency} ${p.price}`), el("p", `${p.report_limit} inspection reports / ${p.period_days} days`));
       const btns = group();
       if (sub && sub.plan_id !== p.id && !sub.cancel_at_period_end) {
         btns.append(button("Schedule for next cycle", async () => {
@@ -224,7 +224,14 @@ async function billing(root) {
         }, "quiet"));
       }
       if (!sub) {
-        if (hasSafepay) {
+        if (p.provider === "creem" && p.checkout_available) {
+          btns.append(button("Pay with Creem in test mode", () => decide("Start test checkout", `${p.name} · ${p.currency} ${p.price} · 30 days`, async () => {
+            const tx=await request("payments/create",{provider:"creem",plan_id:p.id,idempotency_key:crypto.randomUUID()});
+            if(tx.checkout_url) location.assign(tx.checkout_url);
+            else notice("Order pending. Open Payments & receipts to continue.");
+          })));
+        }
+        if (hasSafepay && !p.provider) {
           btns.append(button(safepayLabel, () => {
             const key = crypto.randomUUID();
             decide("Subscribe via Safepay", `${p.name} · PKR ${p.price}`, async () => {
@@ -232,7 +239,7 @@ async function billing(root) {
             });
           }));
         }
-        if (hasDev) {
+        if (hasDev && !p.provider) {
           btns.append(button("Order in sandbox", () => {
             const key = crypto.randomUUID();
             decide("Place sandbox subscription", `${p.name} · PKR ${p.price} · test funds only`, async () => {

@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
-def launch():
+def configure(*, write_signing_key=True):
     render_hostname = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
     if render_hostname:
         hostname = render_hostname
@@ -40,8 +40,9 @@ def launch():
     signing_data = signing_key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
     )
-    with os.fdopen(os.open(signing_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as key_file:
-        key_file.write(signing_data)
+    if write_signing_key:
+        with os.fdopen(os.open(signing_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'wb') as key_file:
+            key_file.write(signing_data)
 
     os.environ.update(
         APP_ENV=app_env, ALLOWED_HOSTS=hostname, PUBLIC_REPORT_BASE_URL=origin,
@@ -49,6 +50,11 @@ def launch():
         JWT_SECRET=derive('jwt').hex(), MFA_ENCRYPTION_KEY=derive('mfa').hex(),
     )
     del os.environ['PHONEPROOF_SANDBOX_SEED']
+    return port
+
+
+def launch():
+    port = configure()
     subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], check=True)
     os.execv(sys.executable, [
         sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '0.0.0.0',

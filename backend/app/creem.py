@@ -18,6 +18,14 @@ OFFER_PROVIDERS = {PLAN_ID: 'creem', LIVE_PLAN_ID: 'creem_live'}
 PRICE = Decimal('1.00')
 CURRENCY = 'USD'
 logger = logging.getLogger(__name__)
+TEST_SUBSCRIPTIONS = {
+    'creem-pro-30d-v1': ('Pro', Decimal('5.42'), 100, 'creem_test_pro_product_id'),
+    'creem-pro-plus-30d-v1': ('Pro Plus', Decimal('7.23'), 150, 'creem_test_pro_plus_product_id'),
+}
+
+
+def test_subscription_configured(plan_id):
+    return configured() and bool(getattr(settings, TEST_SUBSCRIPTIONS[plan_id][3]))
 
 
 def safe_checkout_url(value, mode='test'):
@@ -55,6 +63,15 @@ class CreemPaymentProvider:
         self.webhook_secret = settings.creem_live_webhook_secret if live else settings.creem_test_webhook_secret
         self.provider = 'creem_live' if live else 'creem'
 
+    def products(self):
+        products = {self.product_id: PRICE}
+        if self.mode == 'test':
+            for _, price, _, field in TEST_SUBSCRIPTIONS.values():
+                product_id = getattr(settings, field)
+                if product_id:
+                    products[product_id] = price
+        return products
+
     def _request(self, method, path, **kwargs):
         try:
             with httpx.Client(base_url=self.api, timeout=12, headers={'x-api-key': self.api_key}) as client:
@@ -67,20 +84,20 @@ class CreemPaymentProvider:
             raise ProviderUnavailable('Creem response did not match the checkout environment')
         return value
 
-    def _product(self):
-        product_id = self.product_id
+    def _product(self, product_id, price):
         product = self._request('GET', '/v1/products', params={'product_id': product_id})
         if (product.get('id') != product_id or product.get('billing_type') != 'onetime'
-                or product.get('currency') != CURRENCY or product.get('price') != int(PRICE*100)
+                or product.get('currency') != CURRENCY or product.get('price') != int(price*100)
                 or product.get('pay_what_you_want') is True
                 or (self.mode == 'prod' and product.get('tax_mode') != 'inclusive')):
             raise ProviderUnavailable('Creem product does not match the USD credit offer')
         return product_id
 
     def create_payment(self, request):
-        if request.currency != CURRENCY or request.amount != PRICE:
+        product_ids = [key for key, price in self.products().items() if price == request.amount]
+        if request.currency != CURRENCY or len(product_ids) != 1 or not product_ids[0]:
             raise ProviderUnavailable('Creem checkout amount is unavailable for this order')
-        product_id = self._product()
+        product_id = self._product(product_ids[0], request.amount)
         checkout = self._request('POST', '/v1/checkouts', json={
             'product_id': product_id, 'request_id': request.transaction_id, 'units': 1,
             'success_url': settings.public_report_base_url.rstrip('/')+'/payments/return?provider='+self.provider})
@@ -98,19 +115,19 @@ class CreemPaymentProvider:
         record = self._request('GET', '/v1/checkouts', params={'checkout_id': reference})
         product = record.get('product')
         product_id = product.get('id') if isinstance(product, dict) else product
-        if (record.get('id') != reference or product_id != self.product_id
+        if (record.get('id') != reference or product_id not in self.products()
                 or record.get('units') != 1 or not isinstance(record.get('request_id'), str)):
             logger.warning(
                 'Creem checkout retrieval mismatch: reference_match=%s product_match=%s single_unit=%s '
                 'units_missing=%s request_key_present=%s',
-                record.get('id') == reference, product_id == self.product_id,
+                record.get('id') == reference, product_id in self.products(),
                 record.get('units') == 1, 'units' not in record, isinstance(record.get('request_id'), str),
             )
             raise ProviderUnavailable('Creem checkout did not match this offer')
-        return record
+        return record, product_id
 
     def checkout_url(self, reference, transaction_id):
-        record = self._checkout(reference)
+        record, _ = self._checkout(reference)
         value = record.get('checkout_url')
         if not isinstance(value, str) or record['request_id'] != transaction_id:
             logger.warning('Creem checkout link unavailable: has_url=%s request_key_matches=%s',
@@ -122,17 +139,17 @@ class CreemPaymentProvider:
         return value
 
     def verify_payment(self, reference):
-        record = self._checkout(reference)
+        record, product_id = self._checkout(reference)
         order = record.get('order')
         status = 'PENDING'
-        amount, currency = PRICE, CURRENCY
+        amount, currency = self.products()[product_id], CURRENCY
         if record.get('status') == 'completed':
             if not isinstance(order, dict) or order.get('status') != 'paid' or record.get('subscription'):
                 raise ProviderUnavailable('Creem order has no paid one-time settlement')
-            product_id = self._product()
+            self._product(product_id, amount)
             price = order.get('amount')
             if (order.get('product') != product_id or type(price) is not int
-                    or price != int(PRICE*100) or order.get('currency') != CURRENCY
+                    or price != int(amount*100) or order.get('currency') != CURRENCY
                     or order.get('discount_amount', 0) not in (0, None)
                     or (self.mode == 'prod' and (order.get('type') != 'onetime'
                         or type(order.get('amount_paid')) is not int or order['amount_paid'] != price))):

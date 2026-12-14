@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     safepay_environment: str = 'sandbox'
     creem_test_api_key: str = ''
     creem_test_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_test_pro_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_test_pro_plus_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
     creem_test_webhook_secret: str = ''
     creem_live_enabled: bool = False
     creem_live_api_key: str = ''
@@ -85,6 +87,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode='after')
     def secure_production(self):
+        test_products = [product for product in (self.creem_test_product_id, self.creem_test_pro_product_id,
+                         self.creem_test_pro_plus_product_id) if product]
+        if len(test_products) != len(set(test_products)):
+            raise ValueError('Each Creem Test Mode offer requires a distinct product')
         if self.creem_live_enabled and (
             self.app_env != 'production' or not self.creem_live_api_key.startswith('creem_')
             or self.creem_live_api_key.startswith('creem_test_') or not self.creem_live_product_id

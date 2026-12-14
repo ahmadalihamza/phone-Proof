@@ -194,6 +194,10 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
     var checkoutKey by rememberSaveable(session.generation,session.origin,plan.getString("id"),inspectionId) { mutableStateOf(UUID.randomUUID().toString()) }
     val reports=plan.getInt("report_limit")
     val days=plan.getInt("period_days")
+    val creemPlan=plan.optString("provider")=="creem"
+    val creemAvailable=BuildConfig.DEBUG && creemPlan && plan.optBoolean("checkout_available")
+    val provider=if(creemPlan)"creem" else "safepay"
+    val providerLabel=if(creemPlan)"Creem Test Mode" else "Safepay"
     QuietCard { Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(plan.getString("name"),style=MaterialTheme.typography.titleMedium);Text("${plan.getString("currency")} ${plan.getString("price")} · $reports reports${if(days>0)" / $days days" else ""}")
         if(subscription!=null&&days>0&&subscription.getString("plan_id")!=plan.getString("id")&&!subscription.optBoolean("cancel_at_period_end"))TextButton(enabled=enabled,onClick={vm.action("Scheduling plan change") {
@@ -201,24 +205,24 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
             session.requireCurrent(vm)
             onChanged();vm.notice.value="Plan change scheduled. Current access is retained; payment is required for the next cycle."
         }}) { Text("Choose for next cycle") }
-        if(safepay&&(days==0||subscription==null))Button(enabled=enabled&&(days>0||inspectionId!=null),onClick={safepayConfirmOpen=true},modifier=Modifier.fillMaxWidth()) {
-            Text(if(safepayEnv=="production")"Pay with Safepay" else "Pay with Safepay (Sandbox)")
+        if((creemAvailable||(!creemPlan&&safepay))&&(days==0||subscription==null))Button(enabled=enabled&&(days>0||inspectionId!=null),onClick={safepayConfirmOpen=true},modifier=Modifier.fillMaxWidth()) {
+            Text(if(creemPlan)"Pay with Creem in test mode" else if(safepayEnv=="production")"Pay with Safepay" else "Pay with Safepay (Sandbox)")
         }
-        if(development&&(days==0||subscription==null))OutlinedButton(enabled=enabled&&(days>0||inspectionId!=null),onClick={checkoutOpen=true}) { Text("Test checkout") }
+        if(!creemPlan&&development&&(days==0||subscription==null))OutlinedButton(enabled=enabled&&(days>0||inspectionId!=null),onClick={checkoutOpen=true}) { Text("Test checkout") }
         if(days==0&&inspectionId==null)Text("Select an inspection to purchase its report.",style=MaterialTheme.typography.bodySmall)
     } }
-    if(safepayConfirmOpen)AlertDialog(onDismissRequest={safepayConfirmOpen=false},title={Text("Safepay checkout")},text={
-        Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}\n\n${if(safepayEnv=="production")"Real Safepay checkout opens in your browser." else "Safepay Sandbox checkout opens in your browser."}")
-    },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Opening Safepay checkout") {
-        val body=JSONObject().put("idempotency_key",checkoutKey).put("plan_id",plan.getString("id")).put("provider","safepay")
+    if(safepayConfirmOpen)AlertDialog(onDismissRequest={safepayConfirmOpen=false},title={Text("$providerLabel checkout")},text={
+        Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}")
+    },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Opening checkout") {
+        val body=JSONObject().put("idempotency_key",checkoutKey).put("plan_id",plan.getString("id")).put("provider",provider)
         if(days==0)body.put("inspection_id",inspectionId)
         val tx=withContext(Dispatchers.IO) { JSONObject(api.call("payments/create","POST",body)) }
         session.requireCurrent(vm)
         checkoutKey=UUID.randomUUID().toString();safepayConfirmOpen=false;onChanged()
         val url=tx.optString("checkout_url")
         if(url.isNotBlank()) onLaunchSafepay(tx.getString("id"),url)
-        else vm.notice.value="Order created. Open it in Payments to launch Safepay."
-    }}) { Text("Continue to Safepay") }},dismissButton={TextButton(onClick={safepayConfirmOpen=false}) { Text("Cancel") }})
+        else vm.notice.value="Order created. Open it in Payments to continue."
+    }}) { Text("Continue") }},dismissButton={TextButton(onClick={safepayConfirmOpen=false}) { Text("Cancel") }})
     if(checkoutOpen)AlertDialog(onDismissRequest={checkoutOpen=false},title={Text("Review test checkout")},text={
         Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}\n\nDEVELOPMENT PAYMENT — NOT REAL MONEY. Terms and amount are confirmed by the server.")
     },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Creating development checkout") {

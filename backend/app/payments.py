@@ -18,8 +18,9 @@ from .payment_providers import (HostedCheckout, PaymentRequest, ProviderUnavaila
 
 
 def create_checkout(db, user, data, renewal_of=None):
-    from .creem import OFFER_PROVIDERS, PRICE, CURRENCY
-    creem_provider = OFFER_PROVIDERS.get(data.plan_id)
+    from .creem import OFFER_PROVIDERS, PRICE, CURRENCY, TEST_SUBSCRIPTIONS, test_subscription_configured
+    terms = TEST_SUBSCRIPTIONS.get(data.plan_id)
+    creem_provider = 'creem' if terms else OFFER_PROVIDERS.get(data.plan_id)
     if (creem_provider or data.provider in OFFER_PROVIDERS.values()) and creem_provider != data.provider:
         raise HTTPException(422,'Use the payment method for this Creem USD credit offer')
     lock_account(db, user)
@@ -41,8 +42,11 @@ def create_checkout(db, user, data, renewal_of=None):
     plan = db.get(Plan, data.plan_id)
     if not plan or not plan.active:
         raise HTTPException(422, 'Plan unavailable')
-    if creem_provider and (plan.price!=PRICE or plan.currency!=CURRENCY or plan.report_limit!=1 or plan.period_days):
+    price, limit, days = (terms[1], terms[2], 30) if terms else (PRICE, 1, 0)
+    if creem_provider and (plan.price,plan.currency,plan.report_limit,plan.period_days)!=(price,CURRENCY,limit,days):
         raise HTTPException(409,'Creem USD credit offer has inconsistent terms')
+    if terms and not test_subscription_configured(data.plan_id):
+        raise HTTPException(503,'This Creem Test Mode plan is not configured')
     from .shop_models import CreditOffer
     from .credits import wallet_for
     offer = db.get(CreditOffer, plan.id)
