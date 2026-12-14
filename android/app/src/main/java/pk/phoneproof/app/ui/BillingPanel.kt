@@ -1,6 +1,7 @@
 package pk.phoneproof.app.ui
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,6 +51,33 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
     var promoOpen by remember { mutableStateOf(false) }
     var cancelOpen by remember { mutableStateOf(false) }
     var renewalKey by rememberSaveable(session.generation,session.origin) { mutableStateOf(UUID.randomUUID().toString()) }
+    var pendingSafepayId by rememberSaveable(session.generation,session.origin) { mutableStateOf<String?>(null) }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,session) {
+        val observer=LifecycleEventObserver { _,event ->
+            val pendingId=pendingSafepayId
+            if(event==Lifecycle.Event.ON_RESUME&&pendingId!=null&&busy==null) {
+                vm.action("Checking Safepay payment") {
+                    val result=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$pendingId/reconcile","POST")) }
+                    session.requireCurrent(vm)
+                    val status=result.optString("status")
+                    if(status!="PENDING")pendingSafepayId=null
+                    refresh++
+                    vm.notice.value=when(status) {
+                        "PAID" -> "Payment confirmed."
+                        "PENDING" -> "Payment still pending. Tap Check payment after completing checkout."
+                        else -> "Payment status: $status"
+                    }
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun launchSafepayBrowser(txId:String,url:String) {
+        pendingSafepayId=txId
+        context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
+    }
     LaunchedEffect(session,refresh) {
         loading=true;error=null
         try {
@@ -71,6 +102,8 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
     data?.let { billing ->
         val e=billing.entitlements
         val providers=billing.plans.optJSONArray("providers")?:JSONArray()
+        val safepayEnv=billing.plans.optString("safepay_environment","")
+        val safepay=BuildConfig.DEBUG && safepayEnv=="sandbox" && (0 until providers.length()).any { providers.getString(it)=="safepay" }
         val development=BuildConfig.DEBUG&&(0 until providers.length()).any { providers.getString(it)=="development" }
         val current=billing.subscription
         when(section) {
@@ -97,6 +130,13 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                     QuietCard {
                         Text("Previous subscription",style=MaterialTheme.typography.titleSmall)
                         Text(readableLabel(previous.getString("status")))
+                        if(safepay&&previous.getString("status") in listOf("EXPIRED","CANCELLED"))Button(enabled=busy==null,onClick={vm.action("Opening Safepay renewal") {
+                            val tx=withContext(Dispatchers.IO) { JSONObject(api.call("subscriptions/${previous.getString("id")}/renew","POST",JSONObject().put("idempotency_key",renewalKey).put("provider","safepay"))) }
+                            session.requireCurrent(vm);renewalKey=UUID.randomUUID().toString();refresh++;section=2
+                            val url=tx.optString("checkout_url")
+                            if(url.isNotBlank()) { launchSafepayBrowser(tx.getString("id"),url) }
+                            vm.notice.value="Complete Safepay checkout, then return here to verify."
+                        }}) { Text(if(safepayEnv=="production")"Renew with Safepay" else "Renew with Safepay (Sandbox)") }
                         if(development&&previous.getString("status") in listOf("EXPIRED","CANCELLED"))OutlinedButton(enabled=busy==null,onClick={vm.action("Creating test renewal") {
                             withContext(Dispatchers.IO) { api.call("subscriptions/${previous.getString("id")}/renew","POST",JSONObject().put("idempotency_key",renewalKey).put("provider","development")) }
                             session.requireCurrent(vm);renewalKey=UUID.randomUUID().toString();refresh++;section=2
@@ -118,7 +158,7 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                 val plans=billing.plans.getJSONArray("plans")
                 for(index in 0 until plans.length()) {
                     val plan=plans.getJSONObject(index)
-                    key(session,plan.getString("id")) { PlanCard(vm,plan,selected?.id,current,development,busy==null) { refresh++;section=2 } }
+                    key(session,plan.getString("id")) { PlanCard(vm,plan,selected?.id,current,safepay,safepayEnv,development,busy==null,onLaunchSafepay=::launchSafepayBrowser) { refresh++;section=2 } }
                 }
             }
             2 -> {
@@ -141,15 +181,16 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
         }}) { Text("Cancel subscription") }},dismissButton={TextButton(onClick={cancelOpen=false}) { Text("Keep subscription") }})
     }
     TextButton(enabled=busy==null&&!loading,onClick={refresh++}) { Text("Refresh billing") }
-    detailId?.let { id -> TransactionDialog(vm,id,onDismiss={detailId=null},onChanged={refresh++}) }
+    detailId?.let { id -> TransactionDialog(vm,id,onDismiss={detailId=null},onChanged={refresh++},onLaunchSafepay=::launchSafepayBrowser) }
 }
 
 @Composable
-private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?,subscription:JSONObject?,development:Boolean,enabled:Boolean,onChanged:()->Unit) {
+private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?,subscription:JSONObject?,safepay:Boolean,safepayEnv:String,development:Boolean,enabled:Boolean,onLaunchSafepay:(String,String)->Unit,onChanged:()->Unit) {
     val context=LocalContext.current
     val session=rememberScreenSession(vm)
     val api=remember(session) { session.api(context) }
     var checkoutOpen by remember { mutableStateOf(false) }
+    var safepayConfirmOpen by remember { mutableStateOf(false) }
     var checkoutKey by rememberSaveable(session.generation,session.origin,plan.getString("id"),inspectionId) { mutableStateOf(UUID.randomUUID().toString()) }
     val reports=plan.getInt("report_limit")
     val days=plan.getInt("period_days")
@@ -160,9 +201,24 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
             session.requireCurrent(vm)
             onChanged();vm.notice.value="Plan change scheduled. Current access is retained; payment is required for the next cycle."
         }}) { Text("Choose for next cycle") }
+        if(safepay&&(days==0||subscription==null))Button(enabled=enabled&&(days>0||inspectionId!=null),onClick={safepayConfirmOpen=true},modifier=Modifier.fillMaxWidth()) {
+            Text(if(safepayEnv=="production")"Pay with Safepay" else "Pay with Safepay (Sandbox)")
+        }
         if(development&&(days==0||subscription==null))OutlinedButton(enabled=enabled&&(days>0||inspectionId!=null),onClick={checkoutOpen=true}) { Text("Test checkout") }
         if(days==0&&inspectionId==null)Text("Select an inspection to purchase its report.",style=MaterialTheme.typography.bodySmall)
     } }
+    if(safepayConfirmOpen)AlertDialog(onDismissRequest={safepayConfirmOpen=false},title={Text("Safepay checkout")},text={
+        Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}\n\n${if(safepayEnv=="production")"Real Safepay checkout opens in your browser." else "Safepay Sandbox checkout opens in your browser."}")
+    },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Opening Safepay checkout") {
+        val body=JSONObject().put("idempotency_key",checkoutKey).put("plan_id",plan.getString("id")).put("provider","safepay")
+        if(days==0)body.put("inspection_id",inspectionId)
+        val tx=withContext(Dispatchers.IO) { JSONObject(api.call("payments/create","POST",body)) }
+        session.requireCurrent(vm)
+        checkoutKey=UUID.randomUUID().toString();safepayConfirmOpen=false;onChanged()
+        val url=tx.optString("checkout_url")
+        if(url.isNotBlank()) onLaunchSafepay(tx.getString("id"),url)
+        else vm.notice.value="Order created. Open it in Payments to launch Safepay."
+    }}) { Text("Continue to Safepay") }},dismissButton={TextButton(onClick={safepayConfirmOpen=false}) { Text("Cancel") }})
     if(checkoutOpen)AlertDialog(onDismissRequest={checkoutOpen=false},title={Text("Review test checkout")},text={
         Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}\n\nDEVELOPMENT PAYMENT — NOT REAL MONEY. Terms and amount are confirmed by the server.")
     },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Creating development checkout") {
@@ -176,7 +232,7 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
 }
 
 @Composable
-private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Unit,onChanged:()->Unit) {
+private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Unit,onChanged:()->Unit,onLaunchSafepay:(String,String)->Unit) {
     val context=LocalContext.current
     val session=rememberScreenSession(vm)
     val api=remember(session) { session.api(context) }
@@ -224,6 +280,14 @@ private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Uni
                     }}) { Text("Request refund review") }
                 }
                 if(t.getString("status")=="PENDING") {
+                    if(t.getString("provider")=="safepay") {
+                        Button(enabled=busy==null,onClick={vm.action("Opening Safepay checkout") {
+                            val response=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$id/checkout-url","POST")) }
+                            session.requireCurrent(vm)
+                            val url=response.optString("checkout_url")
+                            if(url.isNotBlank()) onLaunchSafepay(id,url)
+                        }},modifier=Modifier.fillMaxWidth()) { Text("Open Safepay checkout") }
+                    }
                     TextButton(enabled=busy==null,onClick={vm.action("Checking payment status") {
                         withContext(Dispatchers.IO) { api.call("payments/$id/reconcile","POST") };session.requireCurrent(vm);refresh++;onChanged()
                     }}) { Text("Check payment") }

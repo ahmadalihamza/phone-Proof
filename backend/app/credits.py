@@ -23,9 +23,13 @@ PACKAGES=(('individual-v1','Individual report','PERSONAL',5000,1),
 
 
 def seed_offers(db):
-    for plan_id,name,audience,minor,quantity in PACKAGES:
+    from .creem import PLAN_ID, PRICE, CURRENCY, configured
+    packages=[(*offer,'PKR') for offer in PACKAGES]
+    if configured():
+        packages.append((PLAN_ID,'Creem test report credit','PERSONAL',int(PRICE*100),1,CURRENCY))
+    for plan_id,name,audience,minor,quantity,currency in packages:
         if not db.get(Plan,plan_id):
-            db.add(Plan(id=plan_id,name=name,price=Decimal(minor)/100,currency='PKR',report_limit=quantity,period_days=0))
+            db.add(Plan(id=plan_id,name=name,price=Decimal(minor)/100,currency=currency,report_limit=quantity,period_days=0))
             db.flush()
             db.add(CreditOffer(plan_id=plan_id,audience=audience))
 
@@ -45,10 +49,16 @@ def offer_info(plan,offer):
 
 @router.get('/credits/offers')
 def offers(audience:Literal['SHOP','PERSONAL']='PERSONAL',user=Depends(current_user),db=DB):
+    from .creem import PLAN_ID, configured
+    from .payment_providers import available_providers, safepay_configured
     wallet_for(db,user,audience)
     rows=db.execute(select(Plan,CreditOffer).join(CreditOffer).where(Plan.active.is_(True),
         CreditOffer.audience==audience).order_by(Plan.price)).all()
-    return {'offers':[offer_info(p,o) for p,o in rows],'sandbox':settings.app_env=='development' and settings.development_payments}
+    return {'offers':[offer_info(p,o)|{'provider':'creem'} if p.id==PLAN_ID else offer_info(p,o)
+                      for p,o in rows if p.id!=PLAN_ID or configured()],
+            'sandbox':settings.app_env=='development' and settings.development_payments,
+            'providers':available_providers(),
+            'safepay_environment':settings.safepay_environment if safepay_configured() else None}
 
 
 @router.get('/credits/wallet')

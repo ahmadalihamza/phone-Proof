@@ -1,10 +1,11 @@
 """Same-origin browser sessions using the existing PhoneProof authentication authority."""
 from datetime import timedelta
+import html
 import secrets
 from pathlib import Path
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import select, update
 from . import auth, google_auth
 from .config import settings
@@ -23,6 +24,8 @@ CSP=("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/clie
 
 @router.get('/shop',include_in_schema=False)
 @router.get('/admin',include_in_schema=False)
+@router.get('/user',include_in_schema=False)
+@router.get('/account',include_in_schema=False)
 def dashboard():
     return FileResponse(ASSETS/'dashboard.html',media_type='text/html',headers={
         'Cache-Control':'no-store','Content-Security-Policy':CSP,'Referrer-Policy':'no-referrer',
@@ -30,8 +33,28 @@ def dashboard():
 
 
 @router.get('/portal-assets/{asset}',include_in_schema=False)
-def assets(asset:Literal['portal.css','portal.js','portal-ui.js','portal-shop.js','portal-admin.js']):
-    return FileResponse(ASSETS/asset,headers={'X-Content-Type-Options':'nosniff'})
+def assets(asset:Literal['portal.css','portal.js','portal-ui.js','portal-shop.js','portal-admin.js','portal-user.js']):
+    media_type='text/css' if asset.endswith('.css') else 'text/javascript'
+    return FileResponse(ASSETS/asset,media_type=media_type,headers={'X-Content-Type-Options':'nosniff'})
+
+
+@router.get('/payments/return',include_in_schema=False)
+def payment_return(provider:str='safepay',transaction_id:str='',tracker:str='',cancelled:str=''):
+    # Redirect parameters are informational only; fulfillment always happens via webhook/API verification.
+    heading='Payment cancelled' if cancelled=='1' else 'Payment checkout finished'
+    detail=('You cancelled the checkout session. Return to PhoneProof to retry or pick another package.'
+            if cancelled=='1' else
+            'Your checkout session returned from '+html.escape(provider.title())+'. Verification happens on the server via webhook or when you tap Check payment inside PhoneProof.')
+    tx_line=f'<p class="mono">Transaction: {html.escape(transaction_id)}</p>' if transaction_id else ''
+    tracker_line=f'<p class="mono">Reference: {html.escape(tracker)}</p>' if tracker else ''
+    page=f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PhoneProof payment return</title>
+<style>body{{font:16px system-ui;margin:0;background:#f5f6f2;color:#1a211c}}main{{max-width:560px;margin:40px auto;padding:28px;background:#fff;border:1px solid #dce3db;border-radius:12px}}h1{{margin:0 0 12px;font-size:26px;color:#133f34}}.mono{{font:12px monospace;overflow-wrap:anywhere;color:#526157}}.actions{{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}}a{{background:#176b54;color:#fff;text-decoration:none;padding:10px 14px;border-radius:7px;font-weight:600;font-size:14px}}a.quiet{{background:#fff;color:#1f4d3c;border:1px solid #b1c3b7}}</style>
+<main><p>PHONEPROOF PK</p><h1>{heading}</h1><p>{detail}</p>{tx_line}{tracker_line}
+<p>If you started this payment from the Android app, switch back to the app and tap <strong>Check payment</strong>.</p>
+<div class="actions"><a href="/user#payments">Open User dashboard</a><a class="quiet" href="/shop#transactions">Open Shop dashboard</a></div></main></html>'''
+    return HTMLResponse(page,headers={
+        'Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'})
 
 
 @router.get('/web/auth/options')
@@ -61,18 +84,18 @@ def web_session(request,response,db,tokens,portal):
 
 
 @router.post('/web/auth/{portal}/password')
-def password(portal:Literal['admin','shop'],data:auth.Credentials,request:Request,response:Response,db=DB):
+def password(portal:Literal['admin','shop','user'],data:auth.Credentials,request:Request,response:Response,db=DB):
     return web_session(request,response,db,auth.login(data,db),portal)
 
 
-@router.post('/web/auth/shop/register',status_code=201)
-def register(data:auth.Credentials,request:Request,response:Response,db=DB):
-    return web_session(request,response,db,auth.register(data,db),'shop')
+@router.post('/web/auth/{portal}/register',status_code=201)
+def register(portal:Literal['shop','user'],data:auth.Credentials,request:Request,response:Response,db=DB):
+    return web_session(request,response,db,auth.register(data,db),portal)
 
 
-@router.post('/web/auth/shop/google')
-def google(request:Request,response:Response,verified=Depends(google_auth.verify_request),db=DB):
-    return web_session(request,response,db,google_auth.exchange(verified,db),'shop')
+@router.post('/web/auth/{portal}/google')
+def google(portal:Literal['shop','user'],request:Request,response:Response,verified=Depends(google_auth.verify_request),db=DB):
+    return web_session(request,response,db,google_auth.exchange(verified,db),portal)
 
 
 @router.post('/web/auth/logout')

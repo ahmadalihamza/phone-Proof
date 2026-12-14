@@ -42,17 +42,31 @@ function listSessions(root,reports) {
 async function credits(root) {
   const [v,w]=await Promise.all([request("credits/offers?audience=SHOP"),request("credits/wallet?audience=SHOP")]);
   root.append(stats([["Available report credits",w.balance]]));
+  const providers=v.providers || [];
+  const hasSafepay=providers.includes("safepay");
+  const safepayLabel=v.safepay_environment==="production" ? "Pay with Safepay" : "Pay with Safepay (Sandbox)";
   const grid=el("div",null,"grid");
   for(const o of v.offers) {
     const box=panel(o.name,el("h3",money(o.amount_minor)),el("p",o.quantity+" report credits"));
-    if(v.sandbox) box.append(button("Order in sandbox",()=>{
+    const btns=group();
+    if(hasSafepay) btns.append(button(safepayLabel,()=>{
+      const key=crypto.randomUUID();
+      decide("Pay via Safepay",o.name+" · "+money(o.amount_minor),async()=>{
+        const tx=await request("payments/create",{provider:"safepay",plan_id:o.id,idempotency_key:key});
+        if(tx.checkout_url) window.open(tx.checkout_url,"_blank","noopener,noreferrer");
+        notice("Safepay checkout opened. Complete payment, then click Reconcile in Transactions.");
+      });
+    }));
+    if(v.sandbox) btns.append(button("Order in sandbox",()=>{
       // The same order key survives retries while the confirmation is open.
       const key=crypto.randomUUID();
       decide("Place sandbox order",o.name+" · "+money(o.amount_minor)+" · test funds only",async()=>{
         const tx=await request("payments/create",{provider:"development",plan_id:o.id,idempotency_key:key});
         await request("payments/"+tx.id+"/development-settle",{outcome:"PAID"});notice("Sandbox payment settled.");
       });
-    })); else box.append(el("small","Purchases unavailable on this server."));
+    },hasSafepay ? "quiet" : ""));
+    if(!hasSafepay && !v.sandbox) btns.append(el("small","Purchases unavailable on this server."));
+    box.append(btns);
     grid.append(box);
   }
   root.append(panel("Packages",grid));
@@ -63,6 +77,13 @@ function transactions(root) {
   return paged(root,{limit:50,headings:["Package","Amount","Provider","Status","Actions"],fetch:p=>request("shop/transactions?"+p),row:t=>{
     const actions=group(); const path="payments/"+t.id;
     if(t.status==="PENDING") {
+      if(t.provider==="safepay") {
+        actions.append(button("Open Safepay",async()=>{
+          const res=await request(path+"/checkout-url",{});
+          if(res.checkout_url) window.open(res.checkout_url,"_blank","noopener,noreferrer");
+          notice("Safepay checkout opened. Complete payment and click Reconcile.");
+        }));
+      }
       actions.append(button("Reconcile",async()=>{await request(path+"/reconcile",{});await refresh();}));
       if(t.provider==="development") {
         actions.append(button("Settle sandbox order",()=>decide("Settle sandbox order","Apply the simulated payment to this order.",()=>request(path+"/development-settle",{outcome:"PAID"}))));

@@ -237,9 +237,20 @@ def serialize_transaction(t):
 @router.get('/plans')
 def plans(db=Depends(get_db, scope='function')):
     from .shop_models import CreditOffer
+    from .payment_providers import available_providers, safepay_configured
+    providers = available_providers()
+    if safepay_configured() and settings.safepay_environment == 'sandbox':
+        notice = 'Safepay sandbox active — test cards only'
+    elif safepay_configured():
+        notice = 'Safepay live payments active'
+    elif settings.app_env == 'development' and settings.development_payments:
+        notice = 'DEVELOPMENT PAYMENT — NOT REAL MONEY'
+    else:
+        notice = 'No payment provider configured'
     return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days} for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.in_(select(CreditOffer.plan_id))))],
-            'providers':['development'] if settings.app_env=='development' and settings.development_payments else [],
-            'payment_notice':'DEVELOPMENT PAYMENT — NOT REAL MONEY' if settings.development_payments else 'No payment provider configured'}
+            'providers':providers,
+            'safepay_environment':settings.safepay_environment if safepay_configured() else None,
+            'payment_notice':notice}
 
 
 @router.get('/billing/entitlements')
@@ -316,6 +327,7 @@ def transaction(transaction_id:UUID,user=Depends(current_user),db=Depends(get_db
     receipt=db.scalar(select(PaymentReceipt).where(PaymentReceipt.transaction_id==t.id))
     result['refund']=None if not refund else {'id':refund.id,'status':refund.status,'amount':str(refund.amount),'reason':refund.reason,'completed_at':refund.completed_at}
     result['receipt_available']=receipt is not None
+    result['checkout_supported']=(t.status=='PENDING' and t.provider=='safepay')
     return result
 
 
@@ -381,6 +393,17 @@ def renew(subscription_id:UUID,data:Renewal,user=Depends(current_user),db=Depend
         raise HTTPException(409,'Manual renewal is available after the current period ends')
     return create_checkout(db,user,Checkout(idempotency_key=data.idempotency_key,provider=data.provider,
         plan_id=s.next_plan_id or s.plan_id),renewal_of=s.id)
+
+
+@router.post('/payments/{transaction_id}/checkout-url')
+def checkout_url(transaction_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='function')):
+    from .payments import resume_checkout_url
+    lock_account(db,user)
+    t=db.get(Transaction,str(transaction_id))
+    if not t or t.user_id!=user.id:
+        raise HTTPException(404,'Transaction not found')
+    url=resume_checkout_url(db,user,t)
+    return {'transaction_id':t.id,'provider':t.provider,'checkout_url':url}
 
 
 @router.post('/payments/{transaction_id}/reconcile')

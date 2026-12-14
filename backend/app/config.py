@@ -39,6 +39,21 @@ class Settings(BaseSettings):
     smtp_password: str = ''
     smtp_from: str = ''
     smtp_implicit_tls: bool = False
+    safepay_api_key: str = ''
+    safepay_secret_key: str = ''
+    safepay_webhook_secret: str = ''
+    safepay_environment: str = 'sandbox'
+    creem_test_api_key: str = ''
+    creem_test_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_test_webhook_secret: str = ''
+
+    @field_validator('safepay_environment')
+    @classmethod
+    def validate_safepay_environment(cls, value):
+        normalized = value.strip().lower()
+        if normalized not in {'sandbox', 'production'}:
+            raise ValueError('SAFEPAY_ENVIRONMENT must be sandbox or production')
+        return normalized
 
     @field_validator('database_url',mode='before')
     @classmethod

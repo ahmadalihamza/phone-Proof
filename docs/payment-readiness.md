@@ -1,5 +1,11 @@
 # Payments and commercial readiness — 19 October 2026
 
+## December 14 payment update
+
+Creem Test Mode and Safepay sandbox are implemented as separate provider adapters. Creem uses a dedicated USD 1.00 one-time offer. Safepay uses the existing PKR catalog. Both are gated by configured test credentials, and the server verifies provider status before it posts credits. The local simulator remains separate. Read the [setup and APK test procedure](deployment.md#first-payment-test-from-an-apk).
+
+Real hosted webhook delivery, provider sandbox settlement, live merchant processing, and Play Billing remain release gates. The earlier candidate assessment below is retained as historical context.
+
 **Easypaisa, JazzCash and card payments are not active.** No merchant adapter or credentials were supplied. The only implemented provider is a visibly labeled local development simulator. It moves no money, is disabled by default, is rejected by production configuration, and its controls are hidden in release Android builds.
 
 ## Implemented in this increment

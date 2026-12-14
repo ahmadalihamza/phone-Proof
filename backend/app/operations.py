@@ -8,9 +8,9 @@ from sqlalchemy import select, func, update
 from .auth import current_user, require_admin
 from .audit import audit
 from .db import get_db, utcnow
-from .inspections import Strict, latest
+from .inspections import Strict, latest, owned
 from .models import Inspection, Report, User, RefreshToken
-from .billing import Refund, Transaction
+from .billing import Plan, Refund, Subscription, Transaction, Usage, entitlement, subscription
 from .shop_models import Shop, ShopSession, CreditEntry, Notice, Ticket
 from .scoring import CURRENT_RULE_VERSION
 from .config import settings
@@ -65,6 +65,88 @@ def my_tickets(user=Depends(current_user),db=DB):
     return [ticket_row(t) for t in db.scalars(select(Ticket).where(Ticket.user_id==user.id).order_by(Ticket.created_at.desc()).limit(50))]
 
 
+@router.get('/account/activity')
+def my_activity(user=Depends(current_user),db=DB):
+    from .credits import balance
+    from .payment_providers import available_providers, safepay_configured
+    ent=entitlement(db,user)
+    sub=subscription(db,user)
+    sub_info=None
+    if sub:
+        plan=db.get(Plan,sub.plan_id)
+        used=db.scalar(select(func.count()).select_from(Usage).where(Usage.subscription_id==sub.id)) or 0
+        sub_info={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan.name if plan else sub.plan_id,
+                  'status':sub.status,'current_period_start':sub.current_period_start,
+                  'current_period_end':sub.current_period_end,'cancel_at_period_end':sub.cancel_at_period_end,
+                  'next_plan_id':sub.next_plan_id,'report_limit':sub.report_limit,
+                  'reports_used':used,'reports_remaining':max(0,sub.report_limit-used)}
+    inspections_total=db.scalar(select(func.count()).select_from(Inspection).where(Inspection.owner_id==user.id)) or 0
+    reports_total=db.scalar(select(func.count()).select_from(Report).join(Inspection,Report.inspection_id==Inspection.id).where(Inspection.owner_id==user.id)) or 0
+    pending_tx=db.scalar(select(func.count()).select_from(Transaction).where(Transaction.user_id==user.id,Transaction.status=='PENDING')) or 0
+    unread_notices=db.scalar(select(func.count()).select_from(Notice).where(Notice.user_id==user.id,Notice.seen.is_(False))) or 0
+    recent=db.execute(select(Inspection,Report.id,Report.public_token,Shop.name)
+        .outerjoin(Report,Report.inspection_id==Inspection.id)
+        .outerjoin(ShopSession,ShopSession.inspection_id==Inspection.id)
+        .outerjoin(Shop,ShopSession.shop_id==Shop.id)
+        .where(Inspection.owner_id==user.id).order_by(Inspection.created_at.desc()).limit(10)).all()
+    recent_items=[{'id':i.id,'status':i.status,'model':i.device_profile.get('model'),'manufacturer':i.device_profile.get('manufacturer'),
+                   'created_at':i.created_at,'finalized_at':i.finalized_at,'report_id':rid,
+                   'verification_url':(settings.public_report_base_url.rstrip('/')+'/r/'+ptok) if ptok else None,
+                   'shared_shop':shop_name} for i,rid,ptok,shop_name in recent]
+    return {'account':{'id':user.id,'email':user.email,'display_name':user.display_name,'role':user.role,
+                       'email_verified':user.email_verified_at is not None,'created_at':user.created_at},
+            'stats':{'inspections':inspections_total,'finalized_reports':reports_total,
+                     'credit_balance':balance(db,'user:'+user.id),'pending_transactions':pending_tx,
+                     'unread_notices':unread_notices},
+            'entitlement':ent,'active_subscription':sub_info,'recent_inspections':recent_items,
+            'providers':available_providers(),
+            'safepay_environment':settings.safepay_environment if safepay_configured() else None}
+
+
+@router.get('/account/inspections')
+def my_inspections(q:str='',status:str='',offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100),user=Depends(current_user),db=DB):
+    query=(select(Inspection,Report.id,Report.public_token,Shop.name)
+           .outerjoin(Report,Report.inspection_id==Inspection.id)
+           .outerjoin(ShopSession,ShopSession.inspection_id==Inspection.id)
+           .outerjoin(Shop,ShopSession.shop_id==Shop.id)
+           .where(Inspection.owner_id==user.id))
+    if q:
+        term=q[:100]
+        query=query.where(Inspection.id.contains(term,autoescape=True) | Report.id.contains(term,autoescape=True) |
+                          Inspection.device_profile['model'].as_string().icontains(term,autoescape=True))
+    if status:
+        query=query.where(Inspection.status==status)
+    rows=db.execute(query.order_by(Inspection.created_at.desc(),Inspection.id).offset(offset).limit(limit)).all()
+    return [{'id':i.id,'status':i.status,'commercial_status':i.commercial_status,
+             'model':i.device_profile.get('model'),'manufacturer':i.device_profile.get('manufacturer'),
+             'created_at':i.created_at,'finalized_at':i.finalized_at,'report_id':rid,
+             'verification_url':(settings.public_report_base_url.rstrip('/')+'/r/'+ptok) if ptok else None,
+             'shared_shop':shop_name} for i,rid,ptok,shop_name in rows]
+
+
+@router.get('/account/inspections/{inspection_id}')
+def my_inspection_detail(inspection_id:UUID,user=Depends(current_user),db=DB):
+    from .registry import score
+    from .reports import report_state
+    from .media import evidence_summary
+    i=owned(db,user,inspection_id)
+    rows=latest(db,i)
+    titles={d['id']:d['title'] for d in i.definitions or []}
+    report=db.scalar(select(Report).where(Report.inspection_id==i.id))
+    report_summary=None
+    if report:
+        info=report_state(db,report)
+        report_summary={k:info[k] for k in ('id','status','verification_url')}
+    grant=db.scalar(select(ShopSession,Shop.name).join(Shop,ShopSession.shop_id==Shop.id).where(ShopSession.inspection_id==i.id))
+    return {'id':i.id,'inspection_id':i.id,'status':i.status,'state':i.status,'commercial_status':i.commercial_status,
+            'model':i.device_profile.get('model'),'device_profile':i.device_profile,
+            'checks':[{'id':r['check_id'],'title':titles.get(r['check_id'],r['check_id']),'status':r['status'],'completed_at':r['completed_at']} for r in rows],
+            'score':score(i.definitions,rows,i.score_rule_version) if i.definitions else None,
+            'cosmetic':evidence_summary(db,i),
+            'condition_min_coverage':settings.condition_min_coverage,
+            'shared_shop':grant[1] if grant else None,'report':report_summary}
+
+
 @router.get('/admin/tickets')
 def tickets(offset:int=Query(0,ge=0),user=Depends(require_admin),db=DB):
     return [ticket_row(t)|{'account_id':t.user_id} for t in db.scalars(
@@ -104,10 +186,12 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
 
 @router.get('/admin/platform')
 def platform(user=Depends(require_admin),db=DB):
+    from .payment_providers import TEST_PROVIDERS
     sales=db.execute(select(Transaction.provider,Transaction.status,func.count(),func.sum(Transaction.amount))
         .where(Transaction.currency=='PKR').group_by(Transaction.provider,Transaction.status)).all()
     totals={}
-    for provider,operation in ((Transaction.provider=='development','sandbox'),(Transaction.provider!='development','verified')):
+    sandbox=Transaction.provider.in_(TEST_PROVIDERS)
+    for provider,operation in ((sandbox,'sandbox'),(~sandbox,'verified')):
         gross=db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(
             provider,Transaction.currency=='PKR',Transaction.status.in_(['PAID','REFUNDED'])))
         refunded=db.scalar(select(func.coalesce(func.sum(Refund.amount),0)).join(Transaction).where(

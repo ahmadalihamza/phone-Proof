@@ -1,5 +1,7 @@
 # PhoneProof PK
 
+PhoneProof is an Android phone-inspection and reporting platform for buyers, sellers and approved shops. It collects device evidence, keeps local drafts, syncs to a FastAPI backend, then issues signed reports with public QR verification. The browser entry points are `/user` for personal activity, `/shop` for shop operations, and `/admin` for registered accounts, subscriptions, payments and audit records. Hosted environments use PostgreSQL for durable records, Redis for operational limits and private object storage for inspection media. See the [first hosted release and APK payment test](docs/deployment.md#first-hosted-release).
+
 PhoneProof connects an Android 10+ used-phone inspection app, a shopkeeper dashboard and a separate administrator dashboard. It supports offline evidence, consent-based sharing with a shop, report credits, signed PDFs and live QR verification.
 
 This repository contains working implementations and automated verification. It is a **release candidate** with real PostgreSQL/S3-compatible acceptance and bounded physical-phone checks. Further device/two-phone acceptance and production service activation remain open. Test fixtures do not certify phone condition, and no production service has been deployed. See the [release gate record](docs/release-readiness.md).

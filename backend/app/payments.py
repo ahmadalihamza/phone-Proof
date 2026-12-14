@@ -14,10 +14,13 @@ from .billing import (Plan, Transaction, Subscription, PaymentAttempt, PaymentEv
 from .db import begin_write, utcnow
 from .inspections import owned
 from .models import User
-from .payment_providers import (PaymentRequest, ProviderUnavailable, InvalidWebhook, get_provider)
+from .payment_providers import (PaymentRequest, ProviderUnavailable, InvalidWebhook, get_provider, TEST_PROVIDERS)
 
 
 def create_checkout(db, user, data, renewal_of=None):
+    from .creem import PLAN_ID, PRICE, CURRENCY
+    if (data.provider=='creem')!=(data.plan_id==PLAN_ID):
+        raise HTTPException(422,'Creem test mode applies only to its USD credit offer')
     lock_account(db, user)
     adapter = get_provider(data.provider, db)
     inspection_id = str(data.inspection_id) if data.inspection_id else None
@@ -29,10 +32,16 @@ def create_checkout(db, user, data, renewal_of=None):
             raise HTTPException(409, 'Checkout idempotency conflict')
         if old.status == 'PENDING' and not old.provider_reference:
             initiate_checkout(db, user, old, adapter)
-        return serialize_transaction(old)
+        result = serialize_transaction(old)
+        checkout_url = checkout_url_for(old, adapter)
+        if checkout_url:
+            result['checkout_url'] = checkout_url
+        return result
     plan = db.get(Plan, data.plan_id)
     if not plan or not plan.active:
         raise HTTPException(422, 'Plan unavailable')
+    if data.provider=='creem' and (plan.price!=PRICE or plan.currency!=CURRENCY or plan.report_limit!=1 or plan.period_days):
+        raise HTTPException(409,'Creem USD credit offer has inconsistent terms')
     from .shop_models import CreditOffer
     from .credits import wallet_for
     offer = db.get(CreditOffer, plan.id)
@@ -72,7 +81,40 @@ def create_checkout(db, user, data, renewal_of=None):
     audit(db, user.id, 'CHECKOUT_CREATED', transaction.inspection_id,
           {'transaction_id': transaction.id, 'amount': str(transaction.amount), 'provider': transaction.provider})
     initiate_checkout(db, user, transaction, adapter)
-    return serialize_transaction(transaction)
+    result = serialize_transaction(transaction)
+    checkout_url = checkout_url_for(transaction, adapter)
+    if checkout_url:
+        result['checkout_url'] = checkout_url
+    return result
+
+
+def checkout_url_for(transaction, adapter) -> str | None:
+    if transaction.status != 'PENDING' or not transaction.provider_reference:
+        return None
+    builder = getattr(adapter, 'checkout_url', None)
+    if builder is None:
+        return None
+    try:
+        return builder(transaction.provider_reference, transaction.id)
+    except ProviderUnavailable:
+        return None
+
+
+def resume_checkout_url(db, user, transaction) -> str:
+    lock_account(db, user)
+    if transaction.status != 'PENDING':
+        raise HTTPException(409, 'Checkout link is only available for pending payments')
+    adapter = get_provider(transaction.provider, db)
+    if getattr(adapter, 'checkout_url', None) is None:
+        raise HTTPException(409, 'This payment provider does not use hosted checkout')
+    if not transaction.provider_reference:
+        initiate_checkout(db, user, transaction, adapter)
+    if not transaction.provider_reference:
+        raise HTTPException(503, 'Payment provider unavailable; try again')
+    try:
+        return adapter.checkout_url(transaction.provider_reference, transaction.id)
+    except ProviderUnavailable:
+        raise HTTPException(503, 'Payment provider unavailable; try again') from None
 
 
 def initiate_checkout(db, user, transaction, adapter):
@@ -131,7 +173,7 @@ def issue_receipt(db, transaction):
         'amount': str(transaction.amount), 'currency': transaction.currency,
         'payment_method': transaction.provider, 'provider_reference': transaction.provider_reference,
         'paid_at': as_utc(transaction.paid_at).isoformat(), 'inspection_id': transaction.inspection_id,
-        'development': transaction.provider == 'development', 'document_type': 'PAYMENT_RECEIPT',
+        'development': transaction.provider in TEST_PROVIDERS, 'document_type': 'PAYMENT_RECEIPT',
         'tax_invoice': False}
     db.add(PaymentReceipt(transaction_id=transaction.id, document=document))
 

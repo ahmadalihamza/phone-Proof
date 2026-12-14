@@ -1,12 +1,14 @@
 from datetime import datetime
 from fastapi import APIRouter,Depends,HTTPException,Query
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select,func
+from sqlalchemy import case,select,func
+from .payment_providers import TEST_PROVIDERS
 from pydantic import Field
 from .db import get_db,utcnow
-from .auth import require_admin
+from .auth import require_admin,as_utc
 from .models import User,Inspection,Report,Audit
-from .billing import Plan,Subscription,Transaction,Refund,Promo,PaymentAttempt
+from .billing import Plan,Subscription,Transaction,Refund,Promo,PaymentAttempt,Usage
+from .shop_models import CreditEntry
 from .inspections import Strict
 from .audit import audit
 
@@ -19,20 +21,90 @@ def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
             'inspections':db.scalar(select(func.count()).select_from(Inspection)),
             'signed_reports':db.scalar(select(func.count()).select_from(Report)),
             'active_subscriptions':db.scalar(select(func.count()).select_from(Subscription).where(Subscription.status=='ACTIVE',Subscription.current_period_end>utcnow())),
-            'paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider!='development'))),
-            'development_paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider=='development'))),
+            'paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider.not_in(TEST_PROVIDERS)))),
+            'development_paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider.in_(TEST_PROVIDERS)))),
             'development_payment_total_is_not_revenue':True}
 
 @router.get('/users')
-def users(q:str='',offset:int=0,user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    return [{'id':u.id,'email':u.email,'role':u.role,'suspended':bool(u.suspended),'created_at':u.created_at} for u in db.scalars(select(User).where(User.email.contains(q[:100],autoescape=True)).order_by(User.email).offset(max(0,offset)).limit(100))]
+def users(q:str='',role:str='',offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    query=select(User).where(User.email.contains(q[:100],autoescape=True))
+    if role:
+        query=query.where(User.role==role)
+    rows=list(db.scalars(query.order_by(User.email).offset(offset).limit(limit)))
+    user_ids=[u.id for u in rows]
+    now=utcnow()
+    inspection_counts=dict(db.execute(select(Inspection.owner_id,func.count()).where(Inspection.owner_id.in_(user_ids)).group_by(Inspection.owner_id)).all()) if user_ids else {}
+    wallet_keys=['user:'+uid for uid in user_ids]
+    credit_balances=dict(db.execute(select(CreditEntry.wallet,func.coalesce(func.sum(CreditEntry.quantity),0)).where(CreditEntry.wallet.in_(wallet_keys)).group_by(CreditEntry.wallet)).all()) if wallet_keys else {}
+    subs_by_user={}
+    if user_ids:
+        for sub,plan in db.execute(select(Subscription,Plan).join(Plan,Subscription.plan_id==Plan.id).where(Subscription.user_id.in_(user_ids),Subscription.status=='ACTIVE').order_by(Subscription.current_period_start.desc())):
+            if sub.user_id not in subs_by_user and as_utc(sub.current_period_end)>now:
+                subs_by_user[sub.user_id]={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan.name,'current_period_end':sub.current_period_end,'report_limit':sub.report_limit}
+    return [{'id':u.id,'email':u.email,'display_name':u.display_name,'role':u.role,'suspended':bool(u.suspended),
+             'email_verified':u.email_verified_at is not None,'created_at':u.created_at,
+             'inspections_count':inspection_counts.get(u.id,0),
+             'credit_balance':credit_balances.get('user:'+u.id,0),
+             'active_subscription':subs_by_user.get(u.id)} for u in rows]
+
+
+@router.get('/subscriptions')
+def subscriptions(q:str='',status:str='',offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    now=utcnow()
+    query=(select(Subscription,User.email,Plan.name,Transaction.provider,Transaction.amount,Transaction.currency)
+           .join(User,Subscription.user_id==User.id)
+           .join(Plan,Subscription.plan_id==Plan.id)
+           .outerjoin(Transaction,Subscription.transaction_id==Transaction.id))
+    if q:
+        term=q[:100]
+        query=query.where(User.email.contains(term,autoescape=True) | Subscription.plan_id.contains(term,autoescape=True) | Plan.name.contains(term,autoescape=True))
+    effective=case(
+        (Subscription.status=='ACTIVE',case(
+            (Subscription.current_period_end>now,'ACTIVE'),
+            (Subscription.cancel_at_period_end.is_(True),'CANCELLED'),
+            else_='EXPIRED')),
+        else_=Subscription.status)
+    if status:
+        query=query.where(effective==status)
+    rows=db.execute(query.add_columns(effective).order_by(
+        Subscription.current_period_start.desc(),Subscription.id).offset(offset).limit(limit)).all()
+    sub_ids=[sub.id for sub,*_ in rows]
+    usage_counts=dict(db.execute(select(Usage.subscription_id,func.count()).where(Usage.subscription_id.in_(sub_ids)).group_by(Usage.subscription_id)).all()) if sub_ids else {}
+    items=[]
+    for sub,email,plan_name,provider,amount,currency,effective_status in rows:
+        items.append({'id':sub.id,'user_id':sub.user_id,'user_email':email,'plan_id':sub.plan_id,'plan_name':plan_name,
+                      'status':effective_status,'current_period_start':sub.current_period_start,'current_period_end':sub.current_period_end,
+                      'cancel_at_period_end':sub.cancel_at_period_end,'next_plan_id':sub.next_plan_id,
+                      'report_limit':sub.report_limit,'reports_used':usage_counts.get(sub.id,0),
+                      'transaction_id':sub.transaction_id,'provider':provider,
+                      'amount':str(amount) if amount is not None else None,'currency':currency})
+    return items
+
+
+@router.get('/plans')
+def admin_plans(user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    from .shop_models import CreditOffer
+    credit_ids=set(db.scalars(select(CreditOffer.plan_id)))
+    return [{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,
+             'period_days':p.period_days,'active':p.active,'is_credit_offer':p.id in credit_ids}
+            for p in db.scalars(select(Plan).order_by(Plan.period_days.desc(),Plan.id))]
+
 
 @router.get('/billing')
 def billing(user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    return {'transactions':[{'id':t.id,'user_id':t.user_id,'amount':str(t.amount),'currency':t.currency,'status':t.status,'provider':t.provider,'provider_reference':t.provider_reference,'fulfillment_status':t.fulfillment_status,'created_at':t.created_at} for t in db.scalars(select(Transaction).order_by(Transaction.created_at.desc()).limit(200))],
+    now=utcnow()
+    tx_rows=db.execute(select(Transaction,User.email).join(User,Transaction.user_id==User.id).order_by(Transaction.created_at.desc()).limit(200)).all()
+    sub_rows=db.execute(select(Subscription,User.email,Plan.name).join(User,Subscription.user_id==User.id).join(Plan,Subscription.plan_id==Plan.id).order_by(Subscription.current_period_start.desc()).limit(200)).all()
+    sub_ids=[s.id for s,*_ in sub_rows]
+    usage_counts=dict(db.execute(select(Usage.subscription_id,func.count()).where(Usage.subscription_id.in_(sub_ids)).group_by(Usage.subscription_id)).all()) if sub_ids else {}
+    return {'transactions':[{'id':t.id,'user_id':t.user_id,'user_email':email,'amount':str(t.amount),'currency':t.currency,'status':t.status,'provider':t.provider,'provider_reference':t.provider_reference,'fulfillment_status':t.fulfillment_status,'created_at':t.created_at} for t,email in tx_rows],
             'payment_attempts':[{'transaction_id':a.transaction_id,'provider':a.provider,'status':a.status,'verification_count':a.verification_count,'last_checked_at':a.last_checked_at,'last_error':a.last_error} for a in db.scalars(select(PaymentAttempt).order_by(PaymentAttempt.created_at.desc()).limit(200))],
             'refunds':[{'id':r.id,'transaction_id':r.transaction_id,'amount':str(r.amount),'status':r.status,'reason':r.reason} for r in db.scalars(select(Refund).order_by(Refund.created_at.desc()).limit(100))],
-            'subscriptions':[{'id':s.id,'user_id':s.user_id,'plan_id':s.plan_id,'status':s.status,'expires':s.current_period_end} for s in db.scalars(select(Subscription).limit(200))]}
+            'subscriptions':[{'id':s.id,'user_id':s.user_id,'user_email':email,'plan_id':s.plan_id,'plan_name':plan_name,
+                              'status':('CANCELLED' if s.cancel_at_period_end else 'EXPIRED') if s.status=='ACTIVE' and as_utc(s.current_period_end)<=now else s.status,
+                              'current_period_start':s.current_period_start,'expires':s.current_period_end,
+                              'cancel_at_period_end':s.cancel_at_period_end,'report_limit':s.report_limit,
+                              'reports_used':usage_counts.get(s.id,0)} for s,email,plan_name in sub_rows]}
 
 @router.get('/audit')
 def audit_events(q:str='',offset:int=Query(0,ge=0),limit:int=Query(200,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):

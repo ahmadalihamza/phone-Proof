@@ -1,5 +1,28 @@
 # Local and hosted deployment
 
+## First hosted release
+
+1. In your Render workspace, create a Blueprint from the GitHub branch `codex/shop-platform` and review the service plans. The Blueprint provisions the API, PostgreSQL and private Key Value service. Keep a separate staging database and keys. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+2. Set `PUBLIC_REPORT_BASE_URL` to the actual HTTPS origin and `ALLOWED_HOSTS` to the corresponding hostnames without scheme or path. Configure `TRUSTED_PROXY_IPS` for the hosting proxy. Set stable `JWT_SECRET` and `MFA_ENCRYPTION_KEY`, configure a private S3-compatible bucket with scoped credentials, and mount `report-signing.pem`. Render injects the database and cache connection strings. Start with payment credentials unset. [Render environment variables and secret files](https://render.com/docs/configure-environment-variables)
+3. Deploy the branch and run `python tools/check_hosted_backend.py https://YOUR_HOST` from the project root. Open the API service shell and run `python -m app.provision_admin admin@YOUR_DOMAIN`. Enrol TOTP privately. Open `/admin` and review Accounts and Subscriptions. Use another browser profile to register at `/user` and check that activity belongs to that account. Deploy the mail worker and confirm actual verification and reset messages with a staging inbox before offering password recovery.
+4. In Google Auth Platform, configure branding and consent, register the exact HTTPS origin under the Web client's Authorized JavaScript origins and set `GOOGLE_WEB_CLIENT_ID` and `GOOGLE_BROWSER_ORIGINS` on the backend. Use a separate test client and origin for staging. Register a separate Android OAuth client with package `pk.phoneproof.app` and the certificate SHA-1 for the APK being installed. For a Play-signed installation use the Play **app-signing** certificate SHA-1. Run the HTTPS checker with `--require-google`, then complete a real sign-in, logout and retry on both browser and actual signed build. [Web sign-in setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) · [Android sign-in setup](https://codelabs.developers.google.com/sign-in-with-google-android)
+5. Build the release bundle with `gradlew.bat :app:bundleRelease -PapiBaseUrl=https://YOUR_HOST/api/v1/` from `android/` using the authorized release signing environment. Use Play Internal Testing before public distribution. The app uses the configured hosted service for registration and uploads.
+
+## First payment test from an APK
+
+### Creem Test Mode
+
+1. In the [Creem dashboard](https://www.creem.io/dashboard/home), use the existing Test Mode product **PhoneProof Report Credit (Test)**, `prod_4zKX6ik0QJUz6BkgpO3ArM`, for one report credit at USD 1.00. For another store use the same one-time package with tax included in the price. Keep discounts and recurring payments off. The existing PKR catalog remains available.
+2. Configure `CREEM_TEST_PRODUCT_ID`, `CREEM_TEST_API_KEY` and `CREEM_TEST_WEBHOOK_SECRET` on the HTTPS staging API. In Creem Test Mode register `https://YOUR_STAGING_HOST/api/v1/payments/webhooks/creem` for `checkout.completed`. Store keys directly in the host's secret manager.
+3. Sideload the `platformQa` build pointed at staging as shown below. Under **Account → Report credits**, choose **Pay with Creem in test mode**. Alternatively use **User → Plans & credits** on the web. Complete checkout with a test instrument. Verify the order in Creem and check the app's order status. One credit and a test receipt should appear after the backend verifies the checkout ID, product, amount and currency. [Creem API](https://docs.creem.io/skills/creem-api/REFERENCE) · [Creem webhooks](https://docs.creem.io/skills/creem-api/WEBHOOKS)
+
+### Safepay sandbox
+
+1. Create a Safepay **sandbox** merchant account under the account owner's access. In the staging API secret manager configure `SAFEPAY_ENVIRONMENT=sandbox`, `SAFEPAY_API_KEY`, `SAFEPAY_SECRET_KEY` and `SAFEPAY_WEBHOOK_SECRET`. Register `https://YOUR_STAGING_HOST/api/v1/payments/webhooks/safepay` in its sandbox. [Safepay onboarding](https://safepay.helpscoutdocs.com/article/50-starting-with-safepay-step-by-step-guide) · [Safepay integration guide](https://safepay.helpscoutdocs.com/article/173-asp-net-integration-guide)
+2. Build and sideload `gradlew.bat :app:assemblePlatformQa -PapiBaseUrl=https://YOUR_STAGING_HOST/api/v1/`. Sign in, open **Account → Report credits**, select the PKR 50 package, and choose **Buy with Safepay (Sandbox)**. Use only the gateway's test payment instrument. After returning to the app use **Check payment**.
+3. Verify the provider tracker, amount, currency and order in Safepay Sandbox and in **Administrator → Payments**. Confirm the user gets one credit and a test receipt. Reopen or reconcile the same order and check that no second credit was created. Repeat with a declined payment. Safepay sandbox traffic uses the provider's actual test service and transfers no money. PhoneProof's local simulator tests a different path.
+4. A first money-moving private APK test requires a merchant-approved live account and explicit approval for the channel and test charge. This branch keeps Safepay test-only pending confirmation of settlement, tracker creation retries and refund semantics. For digital reports in the Play build, implement and verify Google Play Billing with license testers before switching to live transactions. [Play payments policy](https://support.google.com/googleplay/android-developer/answer/9858738) · [Play Billing test guide](https://developer.android.com/google/play/billing/test)
+
 ## Local Python
 
 From repository root (PowerShell):

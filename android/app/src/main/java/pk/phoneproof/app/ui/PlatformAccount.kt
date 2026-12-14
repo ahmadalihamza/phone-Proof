@@ -1,11 +1,16 @@
 package pk.phoneproof.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,7 +91,35 @@ internal fun PlatformAccount(vm: InspectionViewModel, session: ScreenSession, se
     val value = data ?: return
     val enabled = !busy && !loading
     when (section) {
-        "credits" -> PersonalCredits(value, enabled, session) { plan, key, complete ->
+        "credits" -> PersonalCredits(value, enabled, session, onHostedCheckout = { plan, key, provider, onCreated ->
+            action("Opening test checkout") {
+                val tx = JSONObject(call("payments/create", "POST", JSONObject()
+                    .put("plan_id", plan).put("provider", provider).put("idempotency_key", key)))
+                val txId = tx.getString("id")
+                val url = tx.optString("checkout_url")
+                withContext(Dispatchers.Main) {
+                    onCreated(txId)
+                    if (url.isNotBlank()) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            }
+        }, onVerifySafepay = { txId, onDone ->
+            action("Checking payment") {
+                val res = JSONObject(call("payments/$txId/reconcile", "POST"))
+                val settled = res.optString("status") != "PENDING"
+                withContext(Dispatchers.Main) {
+                    if (settled) onDone()
+                    vm.notice.value = if (res.optString("status") == "PAID") "Report credit added." else "Payment status: ${res.optString("status")}"
+                }
+            }
+        }, onOpenSafepayAgain = { txId ->
+            action("Reopening test checkout") {
+                val res = JSONObject(call("payments/$txId/checkout-url", "POST"))
+                val url = res.optString("checkout_url")
+                withContext(Dispatchers.Main) {
+                    if (url.isNotBlank()) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            }
+        }) { plan, key, complete ->
             action("Sandbox order settled.") {
                 val tx = JSONObject(call("payments/create", "POST", JSONObject()
                     .put("plan_id", plan).put("provider", "development").put("idempotency_key", key)))
@@ -149,23 +182,67 @@ internal fun PlatformAccount(vm: InspectionViewModel, session: ScreenSession, se
 
 @Composable
 private fun PersonalCredits(value: JSONObject, enabled: Boolean, session: ScreenSession,
+                            onHostedCheckout: (String, String, String, (String) -> Unit) -> Unit,
+                            onVerifySafepay: (String, () -> Unit) -> Unit,
+                            onOpenSafepayAgain: (String) -> Unit,
                             checkout: (String,String,()->Unit)->Unit) {
     val wallet = value.getJSONObject("wallet")
     val offers = value.getJSONArray("offers")
     val sandbox = value.getBoolean("sandbox")
+    val providers = value.optJSONArray("providers") ?: JSONArray()
+    val safepayEnv = value.optString("safepay_environment", "")
+    val safepay = pk.phoneproof.app.BuildConfig.DEBUG && safepayEnv=="sandbox" &&
+        (0 until providers.length()).any { providers.getString(it) == "safepay" }
+    val creem = pk.phoneproof.app.BuildConfig.DEBUG &&
+        (0 until providers.length()).any { providers.getString(it) == "creem" }
     var pending by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
     var key by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
+    var pendingSafepayTx by rememberSaveable(session.generation, session.origin) { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    DisposableEffect(lifecycle, session) {
+        val observer = LifecycleEventObserver { _, event ->
+            val txId = pendingSafepayTx
+            if (event == Lifecycle.Event.ON_RESUME && txId != null && enabled) {
+                onVerifySafepay(txId) { pendingSafepayTx = null }
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     Text(wallet.getInt("balance").toString()+" report credits",style=MaterialTheme.typography.titleLarge)
-    if (!sandbox) Text("Purchases are unavailable on this server.")
+    if (pendingSafepayTx != null) {
+        QuietCard {
+            Text("Test payment pending", style = MaterialTheme.typography.titleMedium)
+            Text("Complete checkout in your browser, then tap Check payment.", style = MaterialTheme.typography.bodySmall)
+            Button(enabled = enabled, onClick = {
+                pendingSafepayTx?.let { txId -> onVerifySafepay(txId) { pendingSafepayTx = null } }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Check payment") }
+            TextButton(enabled = enabled, onClick = {
+                pendingSafepayTx?.let { onOpenSafepayAgain(it) }
+            }) { Text("Reopen checkout") }
+        }
+    }
+    if (!sandbox && !safepay && !creem) Text("Purchases are unavailable on this server.")
     for (idx in 0 until offers.length()) {
         val offer = offers.getJSONObject(idx)
         val plan = offer.getString("id")
+        val isCreem = offer.optString("provider")=="creem"
+        if(isCreem && !creem) continue
         val price = BigDecimal.valueOf(offer.getLong("amount_minor"),2).stripTrailingZeros().toPlainString()
         QuietCard {
             Text(offer.getString("name"),style=MaterialTheme.typography.titleMedium)
-            Text("PKR "+price+" · "+offer.getInt("quantity")+" report credit(s)")
-            if (sandbox && pending==null) Button(enabled=enabled,onClick={
+            Text(offer.getString("currency")+" "+price+" · "+offer.getInt("quantity")+" report credit(s)")
+            if ((safepay || isCreem) && pendingSafepayTx==null) {
+                Button(enabled=enabled,onClick={
+                    val idempotency=UUID.randomUUID().toString()
+                    onHostedCheckout(plan,idempotency,if(isCreem) "creem" else "safepay") { txId -> pendingSafepayTx=txId }
+                },modifier=Modifier.fillMaxWidth()) {
+                    Text(if(isCreem) "Pay with Creem in test mode" else "Buy with Safepay (Sandbox)")
+                }
+            }
+            if (sandbox && !isCreem && pending==null) OutlinedButton(enabled=enabled,onClick={
                 key=UUID.randomUUID().toString()
                 pending=plan
             }) { Text("Order in sandbox") }

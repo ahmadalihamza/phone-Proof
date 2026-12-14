@@ -1,5 +1,15 @@
 # Development status
 
+## December 14, 2026 — Hosted release preparation
+
+- The account dashboard exposes personal activity, reports, credit balances, subscriptions and receipts. The administrator dashboard reads paginated accounts and subscription records from the same database. Filters apply before paging.
+- The Render blueprint accepts Google Web client ID, authorized browser origins and SMTP configuration. The public probe returned HTTP 404 for the proposed Render address. The owner confirmed hosting needs provisioning. Once an approved origin exists, run `python tools/check_hosted_backend.py ORIGIN --require-google` and complete browser and Play-signed Android sign-in.
+- Production Google activation still requires the registered host origin and the app-signing fingerprint. The APK's previous physical QA sign-in evidence applies to the QA build.
+- Safepay checkout is sandbox-only. Independent tracker and order verification still governs fulfillment. Merchant sandbox acceptance requires real sandbox credentials and a reachable HTTPS webhook. Live charges and confirmation of Safepay refunds remain disabled. Sandbox receipts and amounts are excluded from live totals.
+- The owner approved a separate USD or EUR offer for Creem. Created **PhoneProof Report Credit (Test)** in the PhoneProof store's Test Mode catalog. It is one USD 1.00 one-time purchase, with inclusive test tax settings and cart recovery off. Product ID `prod_4zKX6ik0QJUz6BkgpO3ArM`. Hosted secret entries, webhook and end-to-end provider acceptance remain open. Pakistan appears on its merchant list with payout restrictions. [Creem product currency](https://docs.creem.io/api-reference/endpoint/create-product) · [Creem payout eligibility](https://docs.creem.io/merchant-of-record/supported-countries)
+- The [deployment runbook](deployment.md#first-hosted-release) covers the first hosted release, Google configuration and the first sideloaded sandbox transaction.
+- Verification used the Android Platform QA build and JVM tasks, the browser flow across all three dashboard roles, and eight focused API tests. Creem tests simulated the provider transport and checked that a wrong amount granted zero credits and a retried verified order granted one. The PostgreSQL service suite passed all seven cases and the restore drill, then reported a Windows file-lock error during temporary-directory cleanup.
+
 ## November 28, 2026 · shop platform
 
 Working branch `codex/shop-platform` starts at `6242ce0`. The worktree was clean. The full master plan was reviewed. Baseline preservation and inventory checks passed before implementation. The full baseline API suite and Android QA build were started with output under `output/platform/`.

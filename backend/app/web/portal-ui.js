@@ -151,9 +151,10 @@ export function paged(root, opts) {
   }));
   box.append(list);root.append(box);return apply();
 }
-export async function showInspection(path, shop) {
+export async function showInspection(path, shop, userMode = false) {
   const data=await request(path), score=data.score;
   const items=[badge(data.state || data.status),el("p", data.model || "Awaiting customer")];
+  if(data.shared_shop) items.push(el("p","Shared with shop: "+data.shared_shop,"muted"));
   if(score) {
     const limited=score.coverage_percent < data.condition_min_coverage;
     items.push(stats([["Coverage",score.coverage_percent+"%"],[limited ? "Observed score" : "Functional score",score.functional_score ?? "—"]]));
@@ -168,9 +169,10 @@ export async function showInspection(path, shop) {
   }
   if (data.report) {
     items.push(el("p","Report "+data.report.id));
-    if(shop) {
+    if(shop || userMode) {
       const verify=new URL(data.report.verification_url);
-      const actions=group(link("Download PDF","/api/v1/"+path+"/pdf","button"));
+      const pdfUrl=shop ? "/api/v1/"+path+"/pdf" : "/api/v1/reports/"+data.report.id+"/pdf";
+      const actions=group(link("Download PDF",pdfUrl,"button"));
       if (["https:","http:"].includes(verify.protocol)) {
         actions.append(link("Verify report",verify.href,"button quiet"));
         if(navigator.clipboard) {
@@ -202,6 +204,6 @@ export async function showInspection(path, shop) {
   } else if(shop && data.state==="INVITED") {
     items.push(button("Cancel invitation",()=>decide("Cancel invitation","This code will stop working.",()=>request(path+"/cancel",{}))));
   }
-  items.push(button("Refresh results",()=>showInspection(path,shop)));
+  items.push(button("Refresh results",()=>showInspection(path,shop,userMode)));
   dialog("Inspection details",...items);
 }

@@ -1,8 +1,9 @@
 import {byId, el, request, button, link, panel, group, field, form, dialog, close, handle, notice} from "./portal-ui.js";
 import {shopPages, renderShop} from "./portal-shop.js";
 import {adminPages, renderAdmin} from "./portal-admin.js";
+import {userPages, renderUser} from "./portal-user.js";
 
-const admin=location.pathname==="/admin", area=admin?"Administrator":"Shopkeeper";
+const admin=location.pathname==="/admin", userPortal=location.pathname==="/user" || location.pathname==="/account", area=admin?"Administrator":userPortal?"User":"Shopkeeper";
 let identity=null, shop=null, generation=0, googleLibrary;
 byId("workspace").textContent=area+" dashboard";
 byId("close-dialog").onclick=close;
@@ -29,11 +30,12 @@ async function googleButton(host, turn) {
   const [challenge]=await Promise.all([request("auth/google/challenge",{}),loadGoogle()]);
   if(turn!==generation || !host.isConnected)return;
   const receive=handle(async ({credential})=>{
-    try {await request("/web/auth/shop/google",{id_token:credential});await start();}
+    const authPortal=userPortal?"user":"shop";
+    try {await request("/web/auth/"+authPortal+"/google",{id_token:credential});await start();}
     catch(error) {
       if(error.detail?.reason!=="google_link_password_required")throw error;
       dialog("Link Google to your account",form([field("password","PhoneProof password",{type:"password",minLength:12,autocomplete:"current-password"})],"Link and sign in",async d=>{
-        await request("/web/auth/shop/google",{id_token:credential,password:d.password});close();await start();
+        await request("/web/auth/"+authPortal+"/google",{id_token:credential,password:d.password});close();await start();
       }));
     }
   });
@@ -42,14 +44,15 @@ async function googleButton(host, turn) {
 }
 async function login(register=false) {
   const turn=++generation;showSignedOut();notice();
-  byId("context").textContent=area+" workspace";title(register?"Create shop account":"Sign in");
+  const portalKey=userPortal?"user":"shop";
+  byId("context").textContent=area+" workspace";title(register?(userPortal?"Create user account":"Create shop account"):"Sign in");
   const fields=[field("email","Email",{type:"email",autocomplete:"username"}),field("password","Password",{type:"password",minLength:12,maxLength:128,autocomplete:register?"new-password":"current-password"})];
   if(admin)fields.push(field("otp","Authenticator code",{required:false,inputMode:"numeric",pattern:"[0-9]{6}",autocomplete:"one-time-code"}));
   const f=form(fields,register?"Create account":"Sign in",async data=>{
     if(!data.otp) delete data.otp;
-    await request("/web/auth/"+(admin?"admin/password":register?"shop/register":"shop/password"),data);await start();
+    await request("/web/auth/"+(admin?"admin/password":register?portalKey+"/register":portalKey+"/password"),data);await start();
   },"signin");
-  if(!admin)f.append(button(register?"Use existing account":"Create shop account",()=>login(!register)));
+  if(!admin)f.append(button(register?"Use existing account":(userPortal?"Create user account":"Create shop account"),()=>login(!register)));
   const root=byId("content");root.replaceChildren(f);root.setAttribute("aria-busy","false");
   const cap=await request("auth/capabilities");
   if(turn!==generation)return;
@@ -66,6 +69,7 @@ async function login(register=false) {
 }
 function pages() {
   if(admin)return adminPages;
+  if(userPortal)return userPages;
   if(shop?.status==="APPROVED")return shopPages;
   return {overview:"Shop application",profile:"Profile",support:"Support"};
 }
@@ -74,16 +78,18 @@ async function render() {
   const turn=++generation, all=pages(), key=location.hash.slice(1);
   const page=Object.hasOwn(all,key)?key:"overview";
   const nav=byId("nav");
-  nav.replaceChildren(...Object.entries(all).map(([k,v])=>{
+  const navItems=Object.entries(all).map(([k,v])=>{
     const a=link(v,"#"+k);if(k===page)a.setAttribute("aria-current","page");return a;
-  }));
+  });
+  if(!admin)navItems.push(link(userPortal?"Shopkeeper portal →":"User activity portal →",userPortal?"/shop":"/user"));
+  nav.replaceChildren(...navItems);
   const root=byId("content"), view=el("div");
-  title(all[page]);byId("context").textContent=admin?"Platform administration":shop?.name || "Shop workspace";
+  title(all[page]);byId("context").textContent=admin?"Platform administration":userPortal?"Personal account":(shop?.name || "Shop workspace");
   byId("actions").replaceChildren();
-  if(!admin && page==="overview" && shop?.status==="APPROVED")byId("actions").append(link("New inspection","#invite","button"));
+  if(!admin && !userPortal && page==="overview" && shop?.status==="APPROVED")byId("actions").append(link("New inspection","#invite","button"));
   root.replaceChildren(el("span","Loading…","muted"));root.setAttribute("aria-busy","true");
   try {
-    if(admin)await renderAdmin(page,view);else await renderShop(page,view,identity,shop);
+    if(admin)await renderAdmin(page,view);else if(userPortal)await renderUser(page,view,identity);else await renderShop(page,view,identity,shop);
     if(turn===generation)root.replaceChildren(view);
   } catch(error) {
     if(turn!==generation)return;
@@ -101,7 +107,7 @@ async function start() {
     byId("nav").replaceChildren();byId("actions").replaceChildren();title("Administrator access required");
     byId("content").replaceChildren(link("Open shop dashboard","/shop","button"));byId("content").setAttribute("aria-busy","false");return;
   }
-  if(!admin)shop=(await request("shop/profile")).shop;
+  if(!admin && !userPortal)shop=(await request("shop/profile")).shop;
   if(turn===generation)await render();
 }
 window.portalRefresh=render;window.portalStart=start;

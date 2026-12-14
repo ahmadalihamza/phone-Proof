@@ -1,0 +1,115 @@
+"""Creem test-mode checkout for one USD report credit."""
+from datetime import datetime, timezone
+from decimal import Decimal
+import hashlib
+import hmac
+import json
+from urllib.parse import urlsplit
+
+import httpx
+
+from .config import settings
+from .payment_providers import InvalidWebhook, PaymentObservation, ProviderUnavailable, VerifiedWebhook
+
+PLAN_ID = 'creem-usd-test-v1'
+PRICE = Decimal('1.00')
+CURRENCY = 'USD'
+
+
+def configured():
+    return settings.public_report_base_url.startswith('https://') and all(
+        value.strip() for value in (settings.creem_test_api_key, settings.creem_test_product_id,
+                                     settings.creem_test_webhook_secret))
+
+
+class CreemTestProvider:
+    def _request(self, method, path, **kwargs):
+        try:
+            with httpx.Client(base_url='https://test-api.creem.io', timeout=12,
+                              headers={'x-api-key': settings.creem_test_api_key}) as client:
+                response = client.request(method, path, **kwargs)
+                response.raise_for_status()
+                value = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise ProviderUnavailable('Creem test API did not confirm the request') from None
+        if not isinstance(value, dict) or value.get('mode') != 'test':
+            raise ProviderUnavailable('Creem response was not a test-mode record')
+        return value
+
+    def _product(self):
+        product_id = settings.creem_test_product_id
+        product = self._request('GET', '/v1/products', params={'product_id': product_id})
+        if (product.get('id') != product_id or product.get('billing_type') != 'onetime'
+                or product.get('currency') != CURRENCY or product.get('price') != int(PRICE*100)
+                or product.get('pay_what_you_want') is True):
+            raise ProviderUnavailable('Creem test product does not match the USD credit offer')
+        return product_id
+
+    def create_payment(self, request):
+        if request.currency != CURRENCY or request.amount != PRICE:
+            raise ProviderUnavailable('Creem checkout amount is unavailable for this order')
+        product_id = self._product()
+        checkout = self._request('POST', '/v1/checkouts', json={
+            'product_id': product_id, 'request_id': request.transaction_id, 'units': 1,
+            'success_url': settings.public_report_base_url.rstrip('/')+'/payments/return?provider=creem'})
+        ref = checkout.get('id')
+        if not isinstance(ref, str) or not ref.startswith('ch_') or len(ref) > 100:
+            raise ProviderUnavailable('Creem checkout reference was unavailable')
+        return ref
+
+    def _checkout(self, reference):
+        record = self._request('GET', '/v1/checkouts', params={'checkout_id': reference})
+        product = record.get('product')
+        product_id = product.get('id') if isinstance(product, dict) else product
+        if (record.get('id') != reference or product_id != settings.creem_test_product_id
+                or record.get('units') != 1 or not isinstance(record.get('request_id'), str)):
+            raise ProviderUnavailable('Creem checkout did not match this offer')
+        return record
+
+    def checkout_url(self, reference, transaction_id):
+        record = self._checkout(reference)
+        value = record.get('checkout_url')
+        if not isinstance(value, str) or record['request_id'] != transaction_id:
+            raise ProviderUnavailable('Creem checkout link was unavailable')
+        url = urlsplit(value)
+        if url.scheme != 'https' or url.netloc not in ('checkout.creem.io', 'test-checkout.creem.io'):
+            raise ProviderUnavailable('Creem returned an unexpected checkout host')
+        return value
+
+    def verify_payment(self, reference):
+        record = self._checkout(reference)
+        order = record.get('order')
+        status = 'PENDING'
+        amount, currency = PRICE, CURRENCY
+        if record.get('status') == 'completed':
+            if not isinstance(order, dict) or order.get('status') != 'paid' or record.get('subscription'):
+                raise ProviderUnavailable('Creem order has no paid one-time settlement')
+            product_id = self._product()
+            price = order.get('amount')
+            if (order.get('product') != product_id or type(price) is not int
+                    or price != int(PRICE*100) or order.get('currency') != CURRENCY
+                    or order.get('discount_amount', 0) not in (0, None)):
+                raise ProviderUnavailable('Creem settlement did not match the product and price')
+            amount, currency, status = Decimal(price)/100, order['currency'], 'PAID'
+        return PaymentObservation(reference, record['request_id'], amount, currency, status)
+
+    def verify_webhook(self, payload, headers):
+        signature = next((v for k,v in headers.items() if k.lower()=='creem-signature'), '')
+        expected = hmac.new(settings.creem_test_webhook_secret.encode(), payload, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise InvalidWebhook('Creem webhook authentication failed')
+        try:
+            event = json.loads(payload)
+            checkout = event['object']
+            if event['eventType'] != 'checkout.completed' or checkout['mode'] != 'test':
+                raise ValueError()
+            if not all(isinstance(v,str) and 0<len(v)<=100 for v in
+                       (event['id'],checkout['id'],checkout['request_id'])):
+                raise ValueError()
+            return VerifiedWebhook(event['id'], checkout['id'], checkout['request_id'],
+                                   datetime.fromtimestamp(event['created_at']/1000,tz=timezone.utc))
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
+            raise InvalidWebhook('Creem webhook is not a test checkout completion') from None
+
+    def refund_payment(self, reference, amount, currency, refund_id):
+        raise ProviderUnavailable('Creem test refund settlement is unavailable')
