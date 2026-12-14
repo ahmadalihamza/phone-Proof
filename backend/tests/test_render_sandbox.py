@@ -1,6 +1,10 @@
+import base64
+import os
+
 import pytest
 
 from app.config import Settings, settings
+from app import render_sandbox
 
 
 @pytest.mark.parametrize('app_env', ['render-sandbox', 'hosted-sandbox'])
@@ -38,3 +42,30 @@ def test_sandbox_uses_configured_https_dashboard_origin(client, monkeypatch):
     headers = {'X-PhoneProof-Request': 'dashboard', 'Origin': 'http://testserver'}
     assert client.post('/web/auth/user/password', headers=headers, json={}).status_code == 403
     assert client.post('/web/auth/user/password', headers=headers | {'Origin': origin}, json={}).status_code == 422
+
+
+@pytest.mark.parametrize('render', [True, False])
+def test_hosted_launcher_pins_origin_and_stable_keys(tmp_path, monkeypatch, render):
+    host = 'phoneproof.onrender.com' if render else 'http--phoneproof.code.run'
+    monkeypatch.chdir(tmp_path)
+    for name in ('RENDER_EXTERNAL_HOSTNAME', 'PORT', 'APP_ENV', 'ALLOWED_HOSTS', 'PUBLIC_REPORT_BASE_URL',
+                 'GOOGLE_BROWSER_ORIGINS', 'SIGNING_KEY_PATH', 'JWT_SECRET', 'MFA_ENCRYPTION_KEY'):
+        monkeypatch.delenv(name, raising=False)
+    if render:
+        monkeypatch.setenv('RENDER_EXTERNAL_HOSTNAME', host)
+    else:
+        monkeypatch.setenv('NF_HOSTS', host)
+        monkeypatch.setenv('PUBLIC_REPORT_BASE_URL', f'https://{host}')
+    monkeypatch.setattr(render_sandbox.subprocess, 'run', lambda *args, **kwargs: None)
+    monkeypatch.setattr(render_sandbox.os, 'execv', lambda *args: None)
+    for _ in range(2):
+        monkeypatch.setenv('PHONEPROOF_SANDBOX_SEED', base64.b64encode(bytes(32)).decode())
+        render_sandbox.launch()
+        assert os.environ['GOOGLE_BROWSER_ORIGINS'] == f'https://{host}'
+        assert os.environ['ALLOWED_HOSTS'] == host
+        assert 'PHONEPROOF_SANDBOX_SEED' not in os.environ
+        assert os.environ['JWT_SECRET'] != os.environ['MFA_ENCRYPTION_KEY']
+        key = (tmp_path / 'runtime' / 'render-sandbox-signing.pem').read_bytes()
+        if _ == 0:
+            first_key = key
+    assert key == first_key
