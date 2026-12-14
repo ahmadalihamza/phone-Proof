@@ -14,7 +14,7 @@ from .billing import (Plan, Transaction, Subscription, PaymentAttempt, PaymentEv
 from .db import begin_write, utcnow
 from .inspections import owned
 from .models import User
-from .payment_providers import (PaymentRequest, ProviderUnavailable, InvalidWebhook, get_provider, TEST_PROVIDERS)
+from .payment_providers import (HostedCheckout, PaymentRequest, ProviderUnavailable, InvalidWebhook, get_provider, TEST_PROVIDERS)
 
 
 def create_checkout(db, user, data, renewal_of=None):
@@ -33,7 +33,7 @@ def create_checkout(db, user, data, renewal_of=None):
         if old.status == 'PENDING' and not old.provider_reference:
             initiate_checkout(db, user, old, adapter)
         result = serialize_transaction(old)
-        checkout_url = checkout_url_for(old, adapter)
+        checkout_url = checkout_url_for(db, old, adapter)
         if checkout_url:
             result['checkout_url'] = checkout_url
         return result
@@ -82,15 +82,18 @@ def create_checkout(db, user, data, renewal_of=None):
           {'transaction_id': transaction.id, 'amount': str(transaction.amount), 'provider': transaction.provider})
     initiate_checkout(db, user, transaction, adapter)
     result = serialize_transaction(transaction)
-    checkout_url = checkout_url_for(transaction, adapter)
+    checkout_url = checkout_url_for(db, transaction, adapter)
     if checkout_url:
         result['checkout_url'] = checkout_url
     return result
 
 
-def checkout_url_for(transaction, adapter) -> str | None:
+def checkout_url_for(db, transaction, adapter) -> str | None:
     if transaction.status != 'PENDING' or not transaction.provider_reference:
         return None
+    attempt = db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id == transaction.id))
+    if attempt and attempt.provider_reference == transaction.provider_reference and attempt.checkout_url:
+        return attempt.checkout_url
     builder = getattr(adapter, 'checkout_url', None)
     if builder is None:
         return None
@@ -109,12 +112,10 @@ def resume_checkout_url(db, user, transaction) -> str:
         raise HTTPException(409, 'This payment provider does not use hosted checkout')
     if not transaction.provider_reference:
         initiate_checkout(db, user, transaction, adapter)
-    if not transaction.provider_reference:
+    url = checkout_url_for(db, transaction, adapter)
+    if not url:
         raise HTTPException(503, 'Payment provider unavailable; try again')
-    try:
-        return adapter.checkout_url(transaction.provider_reference, transaction.id)
-    except ProviderUnavailable:
-        raise HTTPException(503, 'Payment provider unavailable; try again') from None
+    return url
 
 
 def initiate_checkout(db, user, transaction, adapter):
@@ -137,12 +138,15 @@ def initiate_checkout(db, user, transaction, adapter):
         return
     snapshot = transaction.plan_snapshot or {}
     try:
-        reference = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
+        created = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
             transaction.currency, snapshot.get('name', transaction.plan_id)))
+        reference = created.reference if isinstance(created, HostedCheckout) else created
         if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
             raise ProviderUnavailable('Invalid provider reference')
         transaction.provider_reference = reference
         attempt.provider_reference = reference
+        if isinstance(created, HostedCheckout):
+            attempt.checkout_url = created.url
         attempt.last_error = None
     except ProviderUnavailable:
         # Do not roll back a possibly accepted payment initiation. The worker

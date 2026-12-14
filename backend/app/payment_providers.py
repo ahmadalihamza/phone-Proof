@@ -35,6 +35,12 @@ class PaymentRequest:
 
 
 @dataclass(frozen=True)
+class HostedCheckout:
+    reference: str
+    url: str | None
+
+
+@dataclass(frozen=True)
 class PaymentObservation:
     reference: str
     transaction_id: str
@@ -59,7 +65,7 @@ class PaymentProvider(Protocol):
     idempotency key and return an ID only after confirmed settlement. Hosted payment
     collection and real provider-specific webhook authentication belong in an adapter.
     """
-    def create_payment(self, request: PaymentRequest) -> str: ...
+    def create_payment(self, request: PaymentRequest) -> str | HostedCheckout: ...
     def verify_payment(self, reference: str) -> PaymentObservation: ...
     def verify_webhook(self, payload: bytes, headers: Mapping[str, str]) -> VerifiedWebhook: ...
     def refund_payment(self, reference: str, amount: Decimal, currency: str, refund_id: str) -> str: ...

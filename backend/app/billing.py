@@ -90,6 +90,7 @@ class PaymentAttempt(Base):
     transaction_id:Mapped[str]=mapped_column(ForeignKey('transactions.id'),unique=True)
     provider:Mapped[str]=mapped_column(String(30))
     provider_reference:Mapped[str|None]=mapped_column(String(100),nullable=True)
+    checkout_url:Mapped[str|None]=mapped_column(String(2048),nullable=True)
     status:Mapped[str]=mapped_column(String(30),default='PENDING')
     development_outcome:Mapped[str|None]=mapped_column(String(20),nullable=True)
     verification_count:Mapped[int]=mapped_column(Integer,default=0)

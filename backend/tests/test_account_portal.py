@@ -68,13 +68,14 @@ def test_creem_test_checkout_requires_verified_order_and_grants_one_credit(clien
     with SessionLocal.begin() as db:
         seed_offers(db)
 
-    checkout={'id':'ch_fixture','mode':'test','product':'prod_fixture','units':1,'status':'pending',
-              'checkout_url':'https://checkout.creem.io/ch_fixture'}
+    checkout={'id':'ch_fixture','mode':'test','product':'prod_fixture','units':1,'status':'pending'}
+    checkout_url='https://www.creem.io/test/checkout/ch_fixture'
     def transport(self,method,path,**kwargs):
         if path=='/v1/products':
             return {'id':'prod_fixture','billing_type':'onetime','currency':'USD','price':100,'mode':'test'}
         if method=='POST':
             checkout['request_id']=kwargs['json']['request_id']
+            return checkout | {'checkout_url':checkout_url}
         return checkout
     monkeypatch.setattr(creem.CreemTestProvider,'_request',transport)
     assert isinstance(get_provider('creem',None),creem.CreemTestProvider)
@@ -86,7 +87,9 @@ def test_creem_test_checkout_requires_verified_order_and_grants_one_credit(clien
     response=client.post(url,headers=user,json=body)
     assert response.status_code==200,response.text
     tx=response.json()
-    assert tx['checkout_url']==checkout['checkout_url']
+    assert tx['checkout_url']==checkout_url
+    retry=client.post(url,headers=user,json=body).json()
+    assert (retry['id'],retry['checkout_url'])==(tx['id'],checkout_url)
     wallet=api+'/credits/wallet'
     assert client.get(wallet,headers=user).json()['balance']==0
     checkout.update(status='completed',order={'type':'onetime','status':'paid','product':'prod_fixture',

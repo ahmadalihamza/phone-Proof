@@ -10,12 +10,24 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import settings
-from .payment_providers import InvalidWebhook, PaymentObservation, ProviderUnavailable, VerifiedWebhook
+from .payment_providers import HostedCheckout, InvalidWebhook, PaymentObservation, ProviderUnavailable, VerifiedWebhook
 
 PLAN_ID = 'creem-usd-test-v1'
 PRICE = Decimal('1.00')
 CURRENCY = 'USD'
 logger = logging.getLogger(__name__)
+
+
+def safe_checkout_url(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 2048 or any(c.isspace() for c in value):
+        return None
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    checkout_host = url.netloc in ('checkout.creem.io', 'test-checkout.creem.io')
+    test_path = url.netloc in ('www.creem.io', 'creem.io') and url.path.startswith('/test/checkout/')
+    return value if url.scheme == 'https' and (checkout_host or test_path) else None
 
 
 def configured():
@@ -57,7 +69,12 @@ class CreemTestProvider:
         ref = checkout.get('id')
         if not isinstance(ref, str) or not ref.startswith('ch_') or len(ref) > 100:
             raise ProviderUnavailable('Creem checkout reference was unavailable')
-        return ref
+        if checkout.get('request_id') != request.transaction_id:
+            raise ProviderUnavailable('Creem checkout did not match the initiating request')
+        checkout_url = safe_checkout_url(checkout.get('checkout_url'))
+        if not checkout_url:
+            logger.warning('Creem test checkout creation returned no supported payment link')
+        return HostedCheckout(ref, checkout_url)
 
     def _checkout(self, reference):
         record = self._request('GET', '/v1/checkouts', params={'checkout_id': reference})
@@ -81,8 +98,7 @@ class CreemTestProvider:
             logger.warning('Creem test checkout link unavailable: has_url=%s request_key_matches=%s',
                            isinstance(value, str), record['request_id'] == transaction_id)
             raise ProviderUnavailable('Creem checkout link was unavailable')
-        url = urlsplit(value)
-        if url.scheme != 'https' or url.netloc not in ('checkout.creem.io', 'test-checkout.creem.io'):
+        if not safe_checkout_url(value):
             logger.warning('Creem test checkout returned an unexpected URL origin')
             raise ProviderUnavailable('Creem returned an unexpected checkout host')
         return value
