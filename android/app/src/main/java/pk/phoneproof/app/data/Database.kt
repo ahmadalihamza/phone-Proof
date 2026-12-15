@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 data class LocalInspection(@PrimaryKey val id:String,val createdAt:String,val profile:String,val ownerId:String?=null,val serverCreated:Boolean=false,val paused:Boolean=false,val serverUrl:String?=null,
     @ColumnInfo(defaultValue="1") val scoreRuleVersion:Int=2,
     @ColumnInfo(defaultValue="0") val serverFinalized:Boolean=false,val cloudReportId:String?=null,val cloudVerificationUrl:String?=null,
-    val syncError:String?=null,val definitionSnapshot:String?=null)
+    val syncError:String?=null,val definitionSnapshot:String?=null,val touchCheckpoint:String?=null)
 
 @Entity(tableName="local_reports",foreignKeys=[ForeignKey(entity=LocalInspection::class,parentColumns=["id"],childColumns=["inspectionId"],onDelete=ForeignKey.CASCADE)])
 data class LocalReport(@PrimaryKey val inspectionId:String,val createdAt:String,val updatedAt:String,val payload:String,val payloadHash:String,val cloudReportJson:String?=null)
@@ -27,7 +27,11 @@ interface InspectionDao {
     @Query("SELECT * FROM inspections ORDER BY createdAt DESC") suspend fun inspections():List<LocalInspection>
     @Query("SELECT * FROM inspections WHERE id=:id") suspend fun inspection(id:String):LocalInspection?
     @Insert(onConflict=OnConflictStrategy.ABORT) suspend fun create(item:LocalInspection)
-    @Update suspend fun update(item:LocalInspection)
+    @Query("UPDATE inspections SET touchCheckpoint=:checkpoint WHERE id=:id") suspend fun setTouchCheckpoint(id:String,checkpoint:String?)
+    @Query("UPDATE inspections SET ownerId=:owner,serverUrl=:origin WHERE id=:id AND ownerId IS NULL") suspend fun bindOwner(id:String,owner:String,origin:String)
+    @Query("UPDATE inspections SET serverCreated=1,scoreRuleVersion=:version WHERE id=:id") suspend fun markServerCreated(id:String,version:Int)
+    @Query("UPDATE inspections SET serverFinalized=1 WHERE id=:id") suspend fun markServerLocked(id:String)
+    @Query("UPDATE inspections SET syncError=:error WHERE id=:id") suspend fun setInspectionSyncError(id:String,error:String?)
     @Query("UPDATE inspections SET serverFinalized=1,cloudReportId=:reportId,cloudVerificationUrl=:url WHERE id=:id") suspend fun markFinalized(id:String,reportId:String,url:String)
     @Query("SELECT * FROM results WHERE inspectionId=:id ORDER BY completedAt") fun observeResults(id:String):Flow<List<LocalResult>>
     @Query("SELECT * FROM results WHERE inspectionId=:id ORDER BY completedAt") suspend fun results(id:String):List<LocalResult>
@@ -47,7 +51,7 @@ interface InspectionDao {
     @Query("UPDATE captures SET synced=:synced,error=:error WHERE id=:id") suspend fun captureStatus(id:String,synced:Boolean,error:String?)
 }
 
-@Database(entities=[LocalInspection::class,LocalResult::class,LocalCapture::class,LocalReport::class],version=3,exportSchema=true)
+@Database(entities=[LocalInspection::class,LocalResult::class,LocalCapture::class,LocalReport::class],version=4,exportSchema=true)
 abstract class PhoneProofDatabase:RoomDatabase() {
     abstract fun dao():InspectionDao
     companion object {
@@ -66,9 +70,14 @@ abstract class PhoneProofDatabase:RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS local_reports (inspectionId TEXT NOT NULL,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL,payload TEXT NOT NULL,payloadHash TEXT NOT NULL,cloudReportJson TEXT,PRIMARY KEY(inspectionId),FOREIGN KEY(inspectionId) REFERENCES inspections(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
             }
         }
+        val MIGRATION_3_4=object:Migration(3,4) {
+            override fun migrate(db:SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE inspections ADD COLUMN touchCheckpoint TEXT")
+            }
+        }
         @Volatile private var instance:PhoneProofDatabase?=null
         fun get(context:Context):PhoneProofDatabase=instance?:synchronized(this) {
-            instance?:Room.databaseBuilder(context.applicationContext,PhoneProofDatabase::class.java,"phoneproof.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3).build().also { instance=it }
+            instance?:Room.databaseBuilder(context.applicationContext,PhoneProofDatabase::class.java,"phoneproof.db").addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4).build().also { instance=it }
         }
     }
 }

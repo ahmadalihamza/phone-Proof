@@ -31,14 +31,18 @@ import kotlin.math.hypot
 
 /** One physical interaction surface, with each legacy check supported by its own evidence. */
 @Composable
-fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: DiagnosticsEngine,
-    onResults: (List<DiagnosticResult>) -> Unit, onClose: () -> Unit) {
+internal fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: DiagnosticsEngine,
+    checkpoint: TouchCheckpoint?, onResults: (List<DiagnosticResult>, TouchCheckpoint?) -> Unit,
+    onClose: () -> Unit) {
     val checks = remember(definitions) { definitions.filter { it.handler == "touch" && it.implementation == "ENABLED" }.distinctBy { it.id } }
-    val started = remember { Instant.now().toString() }
+    var started by remember { mutableStateOf(Instant.now().toString()) }
     var phase by rememberSaveable { mutableStateOf("intro") }
     val restoredInProgress = remember { phase != "intro" }
     var interrupted by rememberSaveable { mutableStateOf(false) }
+    var resumePhase by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(false) }
+    var reviewedAutomatically by rememberSaveable { mutableStateOf(false) }
+    var canResume by remember { mutableStateOf(false) }
     var evidence by remember { mutableStateOf<TouchEvidence?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     var confirmedProblems by remember { mutableStateOf(setOf<String>()) }
@@ -48,15 +52,16 @@ fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: Diagnostics
     LaunchedEffect(Unit) {
         if(restoredInProgress) { interrupted = true; phase = "paused" }
     }
-    fun finish(skip: Boolean = false) {
+    fun finish(skip: Boolean = false, saveCheckpoint: Boolean = !reviewedAutomatically) {
         if(finished)return
         finished = true
         val values = evidence?.measurements().orEmpty()
         val results = checks.map { definition ->
             val test = definition.parameters["test"].orEmpty()
-            val status = if(skip)DiagnosticStatus.SKIPPED_BY_USER else touchOutcome(test, evidence, interrupted, confirmedProblems)
+            val observed = touchOutcome(test, evidence, interrupted, confirmedProblems)
+            val status = if(skip && observed == DiagnosticStatus.INCONCLUSIVE)DiagnosticStatus.SKIPPED_BY_USER else observed
             val reason = when {
-                skip -> "Inspector skipped the consolidated touchscreen examination"
+                status == DiagnosticStatus.SKIPPED_BY_USER -> "Inspector skipped this unobserved touchscreen criterion"
                 interrupted -> "Touch examination interrupted or geometry changed; restart is required before passing"
                 status == DiagnosticStatus.FAIL -> "Inspector confirmed a problem during the touchscreen examination${notes.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}"
                 status == DiagnosticStatus.PASS -> "Required $test criterion observed in the consolidated touchscreen examination"
@@ -71,54 +76,94 @@ fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: Diagnostics
                 "confirmation_method" to if(status == DiagnosticStatus.FAIL)"USER_CONFIRMED" else "PLATFORM_MEASUREMENT",
             ))
         }
-        onResults(results); onClose()
+        val draft = evidence?.takeIf { saveCheckpoint && !skip && !interrupted && it.samples > 0 }
+            ?.checkpoint(started, confirmedProblems, notes)
+        onResults(results, draft)
     }
     fun back() {
-        when {
-            phase == "test" && !controls -> { evidence?.cancel(); controls = true }
-            phase == "test" -> { controls = false; phase = "review" }
-            phase == "review" -> phase = if(interrupted)"paused" else "test"
-            else -> finish(skip = phase == "intro")
+        if(finished)return
+        if(phase == "intro")onClose()
+        else {
+            if(phase == "paused" && resumePhase != null)interrupted = false
+            finish(saveCheckpoint = phase == "test" || resumePhase == "test" || !reviewedAutomatically)
         }
     }
     ImmersiveInspection("touch-inspection", onBack = ::back, onInterrupted = {
         if(phase == "test" || phase == "review") {
+            resumePhase = phase
             interrupted = true; evidence?.cancel(); controls = false; phase = "paused"
         }
     }) {
         // Read revision so both the overlay and native drawing reflect newly observed input.
-        val observedRevision = revision
+        val needsMultiTouch = remember(revision, evidence) { evidence?.let { it.coverageComplete && !it.twoFingers } == true }
         AndroidView(modifier = Modifier.fillMaxSize().testTag("touch-surface"), factory = { context ->
             TouchInspectionView(context)
         }, update = { view ->
-            view.collecting = phase == "test" && !controls && !interrupted
+            view.collecting = phase == "test" && !controls && !interrupted && !finished
             view.observation = evidence
             view.onGeometry = { geometry ->
                 if(evidence?.geometry != geometry) {
                     if(evidence?.samples?.let { it > 0 } == true && phase != "intro") {
-                        interrupted = true; phase = "paused"; controls = false
+                        interrupted = true; phase = "paused"; controls = false; resumePhase = null
                     }
-                    evidence = TouchEvidence(geometry)
+                    evidence = TouchEvidence(geometry).also { model ->
+                        canResume = phase == "intro" && checkpoint != null && model.restore(checkpoint)
+                        if(canResume && checkpoint != null) {
+                            started = checkpoint.started
+                            confirmedProblems = checkpoint.problems
+                            notes = checkpoint.notes
+                        }
+                        if(phase == "intro" && !canResume) {
+                            started = Instant.now().toString()
+                            confirmedProblems = emptySet()
+                            notes = ""
+                        }
+                    }
                     view.observation = evidence
                 }
             }
-            view.onChanged = { revision++ }
+            view.onChanged = { released ->
+                revision++
+                if(released && phase == "test" && !controls && !finished && !reviewedAutomatically && evidence?.readyForReview == true) {
+                    reviewedAutomatically = true
+                    phase = "review"
+                }
+            }
             view.onControls = { if(phase == "test") { evidence?.cancel(); controls = !controls } }
-            view.contentDescription = "Touch examination surface. Back or a volume key opens controls. Observation $observedRevision"
+            view.contentDescription = "Touch examination surface. Back saves and exits. Volume opens controls."
             view.invalidate()
         })
         if(phase == "intro")InspectionPage("Touchscreen") {
             Text("Trace every tile, including the edges and corners.")
             Text("Hold two separated fingers together to check multi-touch.")
-            Text("Back or a volume button opens controls.", style = MaterialTheme.typography.bodySmall)
+            Text("Back saves and exits. Volume opens controls.", style = MaterialTheme.typography.bodySmall)
             Text("Camera cutouts, rounded corners and mandatory system-gesture regions are marked unavailable.", style = MaterialTheme.typography.bodySmall)
-            Button(enabled = evidence != null, onClick = { evidence = evidence?.let { TouchEvidence(it.geometry) }; interrupted = false; phase = "test" }, modifier = Modifier.fillMaxWidth()) { Text("Start touch examination") }
+            Button(enabled = evidence != null, onClick = {
+                interrupted = false
+                val ready = evidence?.readyForReview == true
+                reviewedAutomatically = ready
+                phase = if(ready) "review" else "test"
+            }, modifier = Modifier.fillMaxWidth()) { Text(if(canResume) "Resume touch examination" else "Start touch examination") }
             TextButton(onClick = { finish(skip = true) }) { Text("Skip for now") }
         }
+        if(phase == "test" && !controls && !reviewedAutomatically && needsMultiTouch) {
+            Surface(Modifier.align(Alignment.Center), shape = MaterialTheme.shapes.medium) {
+                Text("Grid complete · hold two fingers", Modifier.padding(16.dp))
+            }
+        }
         if(phase == "paused")InspectionPage("Touch examination paused") {
-            Text("The app was interrupted or the screen area changed. No new pass will be recorded.")
-            Button(onClick = { evidence = evidence?.let { TouchEvidence(it.geometry) }; confirmedProblems = emptySet(); interrupted = false; phase = "test" }, modifier = Modifier.fillMaxWidth()) { Text("Restart examination") }
-            OutlinedButton(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) { Text("Save as unverified") }
+            val resumable = resumePhase
+            if(resumable != null) {
+                Button(onClick = { interrupted = false; phase = resumable }, modifier = Modifier.fillMaxWidth()) { Text("Resume examination") }
+            } else {
+                Text("The screen area changed. Start a new trace to verify it.")
+                Button(onClick = {
+                    evidence = evidence?.let { TouchEvidence(it.geometry) }
+                    confirmedProblems = emptySet(); notes = ""; reviewedAutomatically = false
+                    started = Instant.now().toString(); interrupted = false; phase = "test"
+                }, modifier = Modifier.fillMaxWidth()) { Text("Restart examination") }
+            }
+            OutlinedButton(onClick = ::back, modifier = Modifier.fillMaxWidth()) { Text(if(resumable != null) "Save and exit" else "Save as unverified") }
         }
         if(phase == "test" && controls)Surface(Modifier.align(Alignment.Center).padding(24.dp).widthIn(max = 420.dp), shape = MaterialTheme.shapes.large) {
             Column(Modifier.heightIn(max = 680.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -129,6 +174,7 @@ fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: Diagnostics
                 Text(evidence?.geometry?.limitation.orEmpty(), style = MaterialTheme.typography.bodySmall)
                 Button(onClick = { controls = false }, modifier = Modifier.fillMaxWidth()) { Text("Continue tracing") }
                 OutlinedButton(onClick = { controls = false; phase = "review" }, modifier = Modifier.fillMaxWidth()) { Text(if(evidence?.coverageComplete == true)"Review observations" else "Review partial observations") }
+                TextButton(onClick = { finish() }) { Text("Save and exit") }
                 TextButton(onClick = { finish(skip = true) }) { Text("Skip remaining touch checks") }
             }
         }
@@ -147,8 +193,10 @@ fun TouchInspection(definitions: List<DiagnosticDefinition>, engine: Diagnostics
             }
             TextButton(onClick = { otherProblems = !otherProblems }) { Text(if(otherProblems)"Fewer problem types" else "Other touch problems") }
             if(confirmedProblems.isNotEmpty())OutlinedTextField(notes, { notes = it.take(300) }, label = { Text("Area or notes (optional)") }, modifier = Modifier.fillMaxWidth())
-            Button(onClick = { finish() }, modifier = Modifier.fillMaxWidth()) { Text("Save observations") }
-            TextButton(onClick = { phase = "test" }) { Text("Continue tracing") }
+            Button(enabled = !finished, onClick = { finish(saveCheckpoint = false) }, modifier = Modifier.fillMaxWidth()) { Text(if(finished) "Saving…" else "Save observations") }
+            TextButton(enabled = !finished, onClick = { phase = "test" }) {
+                Text(if(reviewedAutomatically) "Test more gestures" else "Continue tracing")
+            }
         }
     }
 }
@@ -175,7 +223,7 @@ internal class TouchInspectionView(context: Context): View(context) {
     var observation: TouchEvidence? = null
     var collecting = false
     var onGeometry: (TouchGeometry) -> Unit = {}
-    var onChanged: () -> Unit = {}
+    var onChanged: (Boolean) -> Unit = {}
     var onControls: () -> Unit = {}
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     init { isFocusableInTouchMode = true; isFocusable = true }
@@ -221,7 +269,7 @@ internal class TouchInspectionView(context: Context): View(context) {
             model.observe(TouchFrame(event.getHistoricalEventTime(history), (0 until event.pointerCount).map { TouchContact(event.getPointerId(it), event.getHistoricalX(it, history), event.getHistoricalY(it, history)) }, TouchAction.MOVE))
         }
         model.observe(TouchFrame(event.eventTime, (0 until event.pointerCount).map { TouchContact(event.getPointerId(it), event.getX(it), event.getY(it)) }, action, event.getPointerId(event.actionIndex)))
-        invalidate(); onChanged(); return true
+        invalidate(); onChanged(action == TouchAction.UP); return true
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)

@@ -26,12 +26,14 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
     var quick by rememberSaveable(inspection.id) { mutableStateOf(false) }
     val stageList = if (quick) workflows.filter { it.id in setOf("display","touch","audio","controls") } else workflows
     fun checks(w: InspectionWorkflow) = w.definitions.filter { it.weight > 0 }.ifEmpty { w.definitions }
-    fun reviewed(w: InspectionWorkflow) = checks(w).all { latest[it.id] != null }
+    fun hasTouchDraft(w: InspectionWorkflow) = w.kind == "TOUCH" && inspection.touchCheckpoint != null
+    fun reviewed(w: InspectionWorkflow) = !hasTouchDraft(w) && checks(w).all { latest[it.id] != null }
     fun label(w: InspectionWorkflow): String {
         val results = checks(w).mapNotNull { latest[it.id] }
         return when {
             results.isEmpty() -> "Not started"
             results.any { it.status == DiagnosticStatus.FAIL } -> "Problem recorded"
+            hasTouchDraft(w) -> "Progress saved · resume"
             !reviewed(w) -> "In progress"
             results.all { it.status == DiagnosticStatus.NOT_SUPPORTED } -> "Unavailable on this phone"
             results.any { it.status in setOf(DiagnosticStatus.INCONCLUSIVE, DiagnosticStatus.SKIPPED_BY_USER, DiagnosticStatus.NOT_ACCESSIBLE) } -> "Needs review"

@@ -1,5 +1,6 @@
 package pk.phoneproof.app.ui
 
+import kotlinx.serialization.Serializable
 import kotlin.math.*
 
 internal data class TouchRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -78,6 +79,25 @@ internal enum class TouchAction { DOWN, MOVE, POINTER_DOWN, POINTER_UP, UP, CANC
 internal data class TouchFrame(val time: Long, val contacts: List<TouchContact>, val action: TouchAction,
     val changedId: Int? = null)
 
+@Serializable
+internal data class TouchCheckpoint(
+    val geometry: String,
+    val cells: Set<Int>,
+    val samples: Int,
+    val moves: Int,
+    val taps: Int,
+    val maxPointers: Int,
+    val longestHoldMs: Long,
+    val rapidTaps: Int,
+    val gaps: Int,
+    val cancellations: Int,
+    val observedCriteria: Set<String>,
+    val intervals: List<Long>,
+    val problems: Set<String>,
+    val notes: String,
+    val started: String,
+)
+
 /** Counts actual supplied samples only. Lines drawn between samples never fill coverage. */
 internal class TouchEvidence(val geometry: TouchGeometry) {
     private data class Track(val start: TouchContact, val downAt: Long, var last: TouchContact,
@@ -111,7 +131,37 @@ internal class TouchEvidence(val geometry: TouchGeometry) {
     val edgesComplete get() = geometry.edgeCells.isNotEmpty() && cells.containsAll(geometry.edgeCells)
     val cornersComplete get() = geometry.cornerCells.isNotEmpty() && cells.containsAll(geometry.cornerCells)
     val coverageComplete get() = geometry.accessibleCells.isNotEmpty() && cells.containsAll(geometry.accessibleCells) && edgesComplete && cornersComplete
+    val readyForReview get() = coverageComplete && twoFingers && current.isEmpty()
     val gapLimit get() = maxOf(80f * geometry.density, 2f * maxOf(geometry.cellWidth, geometry.cellHeight))
+    private val geometryKey = geometry.copy(limitation = "").toString()
+
+    fun checkpoint(started: String, problems: Set<String>, notes: String) = TouchCheckpoint(
+        geometryKey, cells.toSet(), samples, moves, taps, maxPointers, longestHoldMs, rapidTaps,
+        gaps, cancellations, setOf("horizontal", "vertical", "diagonal", "drag", "multitouch", "three_finger")
+            .filter(::observed).toSet(), intervals.toList(), problems, notes, started,
+    )
+
+    /** Resume established observations only. Finger tracks and gesture timers restart. */
+    fun restore(checkpoint: TouchCheckpoint): Boolean {
+        if (checkpoint.geometry != geometryKey || !geometry.accessibleCells.containsAll(checkpoint.cells)) return false
+        cells.addAll(checkpoint.cells)
+        samples = checkpoint.samples
+        moves = checkpoint.moves
+        taps = checkpoint.taps
+        maxPointers = checkpoint.maxPointers
+        longestHoldMs = checkpoint.longestHoldMs
+        rapidTaps = checkpoint.rapidTaps
+        gaps = checkpoint.gaps
+        cancellations = checkpoint.cancellations
+        horizontal = "horizontal" in checkpoint.observedCriteria
+        vertical = "vertical" in checkpoint.observedCriteria
+        diagonal = "diagonal" in checkpoint.observedCriteria
+        continuousDrag = "drag" in checkpoint.observedCriteria
+        twoFingers = "multitouch" in checkpoint.observedCriteria
+        threeFingers = "three_finger" in checkpoint.observedCriteria
+        intervals.addAll(checkpoint.intervals)
+        return true
+    }
 
     fun cancel() {
         tracks.clear(); current.clear(); multiStart.clear(); cancellations++

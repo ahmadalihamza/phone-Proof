@@ -10,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.util.UUID
 import pk.phoneproof.app.data.*
+import pk.phoneproof.app.ui.TouchCheckpoint
 import pk.phoneproof.diagnostics.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -78,21 +79,25 @@ class InspectionViewModel(application:Application):AndroidViewModel(application)
     fun saveFor(inspectionId:String,d:DiagnosticDefinition,r:DiagnosticResult) { viewModelScope.launch {
         try { persist(d,r,inspectionId) } catch(e:CancellationException) { throw e } catch(e:Exception) { notice.value=e.message?:"The result could not be saved." }
     } }
-    fun saveResults(inspectionId:String,results:List<DiagnosticResult>,onError:(String)->Unit={},onSaved:()->Unit={}) {
+    internal data class TouchDraftUpdate(val checkpoint: TouchCheckpoint?)
+
+    internal fun saveResults(inspectionId:String,results:List<DiagnosticResult>,touchDraft:TouchDraftUpdate?=null,
+        onError:(String)->Unit={},onSaved:()->Unit={}) {
         if(busy.value!=null) { onError("Another operation is running. Retry saving when it finishes.");return }
         action("Saving observations") {
-            try { persistResults(inspectionId,results) }
+            try { persistResults(inspectionId,results,touchDraft) }
             catch(e:CancellationException) { throw e }
             catch(e:Exception) { onError(e.message?:"Observations could not be saved. Retry.");return@action }
             onSaved()
         }
     }
-    private suspend fun persistResults(inspectionId:String,results:List<DiagnosticResult>) {
+    private suspend fun persistResults(inspectionId:String,results:List<DiagnosticResult>,touchDraft:TouchDraftUpdate?=null) {
         db.withTransaction {
             val item=requireNotNull(db.dao().inspection(inspectionId)) { "Inspection is unavailable." }
             check(canView(item)) { "Sign in to the original account and server to save this observation." }
             check(!item.serverFinalized) { "This cloud report is finalized. Start a new inspection to record more checks." }
             results.forEach { r -> db.dao().record(LocalResult(UUID.randomUUID().toString(),inspectionId,r.checkId,r.completedAt,DiagnosticRegistry.json.encodeToString(r))) }
+            if(touchDraft!=null)db.dao().setTouchCheckpoint(inspectionId,touchDraft.checkpoint?.let { DiagnosticRegistry.json.encodeToString(it) })
         }
         runCatching { SyncWorker.enqueue(getApplication()) }
     }

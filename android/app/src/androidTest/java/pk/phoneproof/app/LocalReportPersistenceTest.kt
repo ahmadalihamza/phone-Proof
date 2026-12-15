@@ -30,6 +30,10 @@ class LocalReportPersistenceTest {
         migrateFixture(2)
     }
 
+    @Test fun migrationFromVersionThreePreservesExistingInspectionAndAllowsTouchResume() {
+        migrateFixture(3)
+    }
+
     private fun migrateFixture(version:Int) {
         val name="local-report-migration-$version.db"
         context.deleteDatabase(name)
@@ -40,11 +44,11 @@ class LocalReportPersistenceTest {
             close()
         }
         try {
-            migrations.runMigrationsAndValidate(name,3,true,PhoneProofDatabase.MIGRATION_1_2,PhoneProofDatabase.MIGRATION_2_3).apply {
-                query("SELECT ownerId,paused,serverUrl,scoreRuleVersion,serverFinalized,definitionSnapshot FROM inspections WHERE id='legacy'").use {
+            migrations.runMigrationsAndValidate(name,4,true,PhoneProofDatabase.MIGRATION_1_2,PhoneProofDatabase.MIGRATION_2_3,PhoneProofDatabase.MIGRATION_3_4).apply {
+                query("SELECT ownerId,paused,serverUrl,scoreRuleVersion,serverFinalized,definitionSnapshot,touchCheckpoint FROM inspections WHERE id='legacy'").use {
                     assertTrue(it.moveToFirst());assertEquals("original-account",it.getString(0));assertEquals(1,it.getInt(1))
                     assertEquals("https://original.invalid/api/v1/",it.getString(2));assertEquals(1,it.getInt(3))
-                    assertEquals(0,it.getInt(4));assertTrue(it.isNull(5))
+                    assertEquals(0,it.getInt(4));assertTrue(it.isNull(5));assertTrue(it.isNull(6))
                 }
                 query("SELECT payload,synced,syncError FROM results WHERE id='attempt'").use {
                     assertTrue(it.moveToFirst());assertEquals("historic-evidence",it.getString(0));assertEquals(0,it.getInt(1));assertEquals("retry-required",it.getString(2))

@@ -86,6 +86,37 @@ class TouchEvidenceTest {
         assertEquals(DiagnosticStatus.INCONCLUSIVE, touchOutcome("three_finger", evidence, false, emptySet()))
     }
 
+    @Test fun reviewRequiresFullGridAndTwoFingerHoldAndWaitsForRelease() {
+        val evidence = TouchEvidence(geometry)
+        cover(evidence)
+        assertFalse(evidence.readyForReview)
+        val a = contact(1, 50f, 50f); val b = contact(2, 120f, 50f)
+        evidence.observe(TouchFrame(2_000, listOf(a), TouchAction.DOWN, a.id))
+        evidence.observe(TouchFrame(2_010, listOf(a, b), TouchAction.POINTER_DOWN, b.id))
+        evidence.observe(TouchFrame(2_200, listOf(a, b), TouchAction.POINTER_UP, b.id))
+        assertTrue(evidence.twoFingers)
+        assertFalse(evidence.readyForReview)
+        evidence.observe(TouchFrame(2_210, listOf(a), TouchAction.UP, a.id))
+        assertTrue(evidence.readyForReview)
+        assertFalse(evidence.threeFingers)
+    }
+
+    @Test fun checkpointRestoresExactCoverageWithoutCarryingActiveGestures() {
+        val evidence = TouchEvidence(geometry)
+        cover(evidence, geometry.accessibleCells.take(8))
+        val saved = evidence.checkpoint("2026-12-14T00:00:00Z", setOf("edges"), "Example")
+        val resumed = TouchEvidence(geometry.copy(limitation = "New inset description"))
+        assertTrue(resumed.restore(saved))
+        assertEquals(evidence.cells, resumed.cells)
+        assertEquals(evidence.measurements(), resumed.measurements())
+        assertTrue(resumed.current.isEmpty())
+        assertFalse(resumed.readyForReview)
+        assertFalse(TouchEvidence(geometry.copy(width = 384)).restore(saved))
+        assertFalse(TouchEvidence(geometry).restore(saved.copy(cells = setOf(-1))))
+        resumed.observe(TouchFrame(2_000, listOf(contact(7, 50f, 50f)), TouchAction.UP, 7))
+        assertFalse(resumed.observed("long_press"))
+    }
+
     @Test fun changingPointerIdentityCannotAccumulateAMultiTouchHold() {
         val evidence = TouchEvidence(geometry)
         evidence.observe(TouchFrame(0, listOf(contact(1, 50f, 50f), contact(2, 120f, 50f)), TouchAction.POINTER_DOWN, 2))

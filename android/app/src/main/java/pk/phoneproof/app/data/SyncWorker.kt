@@ -82,17 +82,20 @@ class SyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(contex
                     api.requireCurrentSession()
                     var item=original
                     try {
-                        if(item.ownerId==null) { item=item.copy(ownerId=verified.id,serverUrl=origin);dao.update(item) }
+                        if(item.ownerId==null) {
+                            dao.bindOwner(item.id,verified.id,origin)
+                            item=dao.inspection(item.id) ?: continue
+                            if(!belongs(item))continue
+                        }
                         if(!item.serverCreated) {
                             val profile=JSONObject(item.profile)
                             val created=JSONObject(api.call("inspections","POST",JSONObject().put("id",item.id).put("device_profile",profile.getJSONObject("device"))))
                             val bound=JSONObject(api.call("inspections/${item.id}/capabilities","POST",profile))
-                            item=item.copy(serverCreated=true,scoreRuleVersion=bound.optInt("score_rule_version",created.optInt("score_rule_version",1)))
-                            dao.update(item)
+                            dao.markServerCreated(item.id,bound.optInt("score_rule_version",created.optInt("score_rule_version",1)))
                         }
                         val remote=JSONObject(api.call("inspections/${item.id}"))
                         if(remote.optString("status")=="FINALIZED") {
-                            item=item.copy(serverFinalized=true);dao.update(item)
+                            dao.markServerLocked(item.id)
                             val report=try {
                                 JSONObject(api.call("inspections/${item.id}/report"))
                             } catch(e:ApiException) {
@@ -119,15 +122,14 @@ class SyncWorker(context:Context,params:WorkerParameters):CoroutineWorker(contex
                                 if(e.status in listOf(400,403,404,409,422)) { dao.reject(pending.map { it.id },e.message?:"Server rejected these results.");break } else throw e
                             }
                         }
-                        val current=dao.inspection(item.id)?:item
-                        if(current.syncError!=null)dao.update(current.copy(syncError=null))
+                        if(dao.inspection(item.id)?.syncError!=null)dao.setInspectionSyncError(item.id,null)
                     } catch(e:CancellationException) { throw e }
                     catch(e:ApiException) {
                         if(e.status==401||e.status>=500||e.status==429)throw e
-                        dao.inspection(item.id)?.let { dao.update(it.copy(syncError=e.message)) }
+                        dao.setInspectionSyncError(item.id,e.message)
                         state=SyncState.NEEDS_ATTENTION;requestId=e.requestId
                     } catch(e:IllegalStateException) {
-                        dao.inspection(item.id)?.let { dao.update(it.copy(syncError=e.message)) }
+                        dao.setInspectionSyncError(item.id,e.message)
                         state=SyncState.NEEDS_ATTENTION
                     }
                 }

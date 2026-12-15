@@ -2,6 +2,10 @@ package pk.phoneproof.app
 
 import android.graphics.Bitmap
 import android.view.KeyEvent
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
@@ -29,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import pk.phoneproof.app.data.LocalInspection
+import pk.phoneproof.app.ui.TouchInspectionView
 import pk.phoneproof.diagnostics.*
 import java.io.File
 import java.time.Instant
@@ -211,15 +216,87 @@ class InspectionUxSmokeTest {
         compose.onNodeWithTag("touch-surface").assertIsDisplayed()
         assertFullscreen("touch-surface")
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithText("Touch controls").assertIsDisplayed()
-        compose.onNodeWithText("Review partial observations").performScrollTo().performClick()
-        compose.onNodeWithText("Save observations").performScrollTo().performClick()
         compose.waitUntil(10_000) { results(id).count { it.checkId.startsWith("touch.") && it.evidence["workflow"] == "fullscreen_touch_v1" } == 14 && vm.busy.value == null }
         assertTrue("Unperformed touch gestures and untouched tiles must remain unverified", results(id)
             .filter { it.checkId.startsWith("touch.") && it.evidence["workflow"] == "fullscreen_touch_v1" }
             .all { it.status == DiagnosticStatus.INCONCLUSIVE })
         compose.onNodeWithTag("touch-inspection").assertDoesNotExist()
         assertEquals(normalWindow, windowState())
+    }
+
+    @Test fun touchBackSavesAndResumesAndCompletedGridEntersReview() {
+        val id = startInspection()
+        fun openTouch(label: String) {
+            compose.onNodeWithTag("inspection-list").performScrollToNode(hasText("Touchscreen"))
+            compose.onNodeWithText("Touchscreen").performClick()
+            compose.onNodeWithText(label).performClick()
+        }
+        openTouch("Start touch examination")
+        compose.runOnIdle {
+            val view = touchView()
+            val model = requireNotNull(view.observation)
+            val middle = model.geometry.bounds(model.geometry.accessibleCells.elementAt(model.geometry.accessibleCells.size / 2))
+            val point = (middle.left + middle.right) / 2 to (middle.top + middle.bottom) / 2
+            view.touchEvent(100, MotionEvent.ACTION_DOWN, point)
+            view.touchEvent(110, MotionEvent.ACTION_UP, point)
+            assertEquals(1, model.cells.size)
+        }
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(10_000) { vm.selected.value?.touchCheckpoint != null && vm.busy.value == null }
+        compose.onNodeWithTag("touch-inspection").assertDoesNotExist()
+        assertEquals(DiagnosticStatus.INCONCLUSIVE, results(id).single { it.checkId == "touch.grid" }.status)
+        compose.activityRule.scenario.recreate()
+        openTouch("Resume touch examination")
+        var points = emptyList<Pair<Float, Float>>()
+        compose.runOnIdle {
+            val view = touchView()
+            val model = requireNotNull(view.observation)
+            assertEquals(1, model.cells.size)
+            points = model.geometry.accessibleCells.map { cell ->
+                val bounds = model.geometry.bounds(cell)
+                (1..19).asSequence().flatMap { row -> (1..19).asSequence().map { col ->
+                    bounds.left + (bounds.right - bounds.left) * col / 20 to bounds.top + (bounds.bottom - bounds.top) * row / 20
+                } }.first { (x,y) -> model.geometry.cell(x,y) == cell }
+            }
+            points.forEachIndexed { index, point ->
+                val time = 1_000L + index * 20
+                view.touchEvent(time, MotionEvent.ACTION_DOWN, point)
+                view.touchEvent(time + 10, MotionEvent.ACTION_UP, point)
+            }
+            assertTrue(model.coverageComplete)
+        }
+        compose.onNodeWithText("Grid complete · hold two fingers").assertIsDisplayed()
+        compose.runOnIdle {
+            val view = touchView()
+            val a = points[points.size / 4]; val b = points[points.size * 3 / 4]
+            view.touchEvent(100_000, MotionEvent.ACTION_DOWN, a)
+            view.touchEvent(100_010, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), a, b)
+            view.touchEvent(100_210, MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), a, b)
+            view.touchEvent(100_220, MotionEvent.ACTION_UP, a)
+        }
+        compose.onNodeWithText("Touch observations").assertIsDisplayed()
+        compose.onNodeWithText("Save observations").performScrollTo().performClick()
+        compose.waitUntil(10_000) { vm.selected.value?.touchCheckpoint == null && vm.busy.value == null }
+        compose.onNodeWithTag("touch-inspection").assertDoesNotExist()
+        val latest = DiagnosticAttempts.latest(results(id))
+        assertEquals(DiagnosticStatus.PASS, latest["touch.grid"]?.status)
+        assertEquals(DiagnosticStatus.INCONCLUSIVE, latest["touch.three_finger"]?.status)
+    }
+
+    private fun touchView(): TouchInspectionView {
+        fun find(view: View): TouchInspectionView? = when(view) {
+            is TouchInspectionView -> view
+            is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it)) }
+            else -> null
+        }
+        return requireNotNull(WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull(::find))
+    }
+
+    private fun TouchInspectionView.touchEvent(time: Long, action: Int, vararg points: Pair<Float, Float>) {
+        val properties = Array(points.size) { index -> MotionEvent.PointerProperties().apply { id = index; toolType = MotionEvent.TOOL_TYPE_FINGER } }
+        val coordinates = Array(points.size) { index -> MotionEvent.PointerCoords().apply { x = points[index].first; y = points[index].second; pressure = 1f } }
+        val event = MotionEvent.obtain(time, time, action, points.size, properties, coordinates, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        try { assertTrue(onTouchEvent(event)) } finally { event.recycle() }
     }
 
     private fun startInspection(): String {

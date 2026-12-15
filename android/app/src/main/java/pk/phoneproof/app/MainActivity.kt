@@ -44,7 +44,7 @@ class MainActivity : FragmentActivity() {
 
 private data class InspectionProbeRequest(val inspectionId:String,val definitions:List<DiagnosticDefinition>,
     val onCompleted:(List<DiagnosticResult>)->Unit)
-private data class UnsavedObservation(val inspectionId:String,val results:List<DiagnosticResult>,val onSaved:()->Unit,val error:String)
+private data class UnsavedObservation(val retry:()->Unit,val error:String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,8 +91,10 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
     BackHandler(scanner || (tab == "Inspect" && selected != null)) {
         if(scanner) scanner = false else if(details) details=false else { vm.stop(); vm.selected.value = null }
     }
-    fun saveObserved(id:String,results:List<DiagnosticResult>,onSaved:()->Unit={}) {
-        vm.saveResults(id,results,onError={ error -> unsaved=UnsavedObservation(id,results,onSaved,error) }) {
+    fun saveObserved(id:String,results:List<DiagnosticResult>,touchDraft:InspectionViewModel.TouchDraftUpdate?=null,onSaved:()->Unit={}) {
+        vm.saveResults(id,results,touchDraft,onError={ error ->
+            unsaved=UnsavedObservation({ saveObserved(id,results,touchDraft,onSaved) },error)
+        }) {
             unsaved=null;onSaved()
         }
     }
@@ -232,7 +234,16 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
         key(id,stage.id) {
             when(stage.kind) {
                 "DISPLAY" -> DisplayInspection(stage.definitions,vm.engine,{ saveObserved(id,it) { workflow=null } },{ if(vm.busy.value==null&&unsaved==null)workflow=null })
-                "TOUCH" -> TouchInspection(stage.definitions,vm.engine,{ saveObserved(id,it) { workflow=null } },{ if(vm.busy.value==null&&unsaved==null)workflow=null })
+                "TOUCH" -> {
+                    val stored = selected?.takeIf { it.id == id }?.touchCheckpoint
+                    val checkpoint = remember(stored) { stored?.let { runCatching { DiagnosticRegistry.json.decodeFromString<TouchCheckpoint>(it) }.getOrNull() } }
+                    TouchInspection(stage.definitions,vm.engine,checkpoint,{ results, draft ->
+                        saveObserved(id,results,InspectionViewModel.TouchDraftUpdate(draft)) {
+                            workflow=null
+                            vm.notice.value=if(draft!=null) "Touch progress saved" else "Touch observations saved"
+                        }
+                    },{ workflow=null })
+                }
                 else -> HardwareInspection(stage,latest,busy!=null,::startBatch,{ workflow=null })
             }
         }
@@ -245,7 +256,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
         }
     }
     unsaved?.let { observation -> AlertDialog(onDismissRequest={},title={Text("Observations aren't saved yet")},
-        text={Text(observation.error)},confirmButton={TextButton(enabled=busy==null,onClick={saveObserved(observation.inspectionId,observation.results,observation.onSaved)}) { Text("Retry saving") }},
+        text={Text(observation.error)},confirmButton={TextButton(enabled=busy==null,onClick=observation.retry) { Text("Retry saving") }},
         dismissButton={TextButton(enabled=busy==null,onClick={unsaved=null;workflow=null;guided=null}) { Text("Discard these observations") }}) }
     if(history) ModalBottomSheet(onDismissRequest = { history = false }) {
         Text("Inspections", Modifier.padding(24.dp), style = MaterialTheme.typography.headlineMedium)
