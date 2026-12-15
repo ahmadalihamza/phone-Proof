@@ -162,11 +162,14 @@ class Redemption(Base):
 
 
 def seed_plans(db):
-    from .creem import TEST_SUBSCRIPTIONS
+    from .creem import LIVE_SUBSCRIPTIONS, TEST_SUBSCRIPTIONS, subscription_configured
     if settings.hosted_sandbox:
         for plan_id,(name,price,limit,_) in TEST_SUBSCRIPTIONS.items():
             if not db.get(Plan,plan_id):
                 db.add(Plan(id=plan_id,name=name,price=price,currency='USD',report_limit=limit,period_days=30))
+    for plan_id,(name,price,limit,_) in LIVE_SUBSCRIPTIONS.items():
+        if subscription_configured(plan_id) and not db.get(Plan,plan_id):
+            db.add(Plan(id=plan_id,name=name,price=price,currency='USD',report_limit=limit,period_days=30))
     # Development offers only. Production pricing must be explicitly provisioned by admin.
     if not settings.hosted and not db.get(Plan,'report'):
         db.add_all([Plan(id='report',name='One verified report (development price)',price=Decimal('299.00'),report_limit=1,period_days=0),
@@ -243,7 +246,7 @@ def serialize_transaction(t):
 @router.get('/plans')
 def plans(db=Depends(get_db, scope='function')):
     from .shop_models import CreditOffer
-    from .creem import TEST_SUBSCRIPTIONS, test_subscription_configured
+    from .creem import LIVE_SUBSCRIPTIONS, SUBSCRIPTION_PROVIDERS, subscription_configured
     from .payment_providers import available_providers, safepay_configured
     providers = available_providers()
     if safepay_configured() and settings.safepay_environment == 'sandbox':
@@ -259,8 +262,9 @@ def plans(db=Depends(get_db, scope='function')):
     else:
         notice = 'No payment provider configured'
     return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days}
-            | ({'provider':'creem','checkout_available':test_subscription_configured(p.id)} if p.id in TEST_SUBSCRIPTIONS else {})
-            for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.in_(select(CreditOffer.plan_id))).order_by(Plan.price,Plan.id))],
+            | ({'provider':SUBSCRIPTION_PROVIDERS[p.id],'checkout_available':subscription_configured(p.id)} if p.id in SUBSCRIPTION_PROVIDERS else {})
+            for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.in_(select(CreditOffer.plan_id))).order_by(Plan.price,Plan.id))
+            if p.id not in LIVE_SUBSCRIPTIONS or subscription_configured(p.id)],
             'providers':providers,
             'safepay_environment':settings.safepay_environment if safepay_configured() else None,
             'payment_notice':notice}

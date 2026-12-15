@@ -57,7 +57,7 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
         val observer=LifecycleEventObserver { _,event ->
             val pendingId=pendingSafepayId
             if(event==Lifecycle.Event.ON_RESUME&&pendingId!=null&&busy==null) {
-                vm.action("Checking Safepay payment") {
+                vm.action("Checking payment") {
                     val result=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$pendingId/reconcile","POST")) }
                     session.requireCurrent(vm)
                     val status=result.optString("status")
@@ -194,10 +194,17 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
     var checkoutKey by rememberSaveable(session.generation,session.origin,plan.getString("id"),inspectionId) { mutableStateOf(UUID.randomUUID().toString()) }
     val reports=plan.getInt("report_limit")
     val days=plan.getInt("period_days")
-    val creemPlan=plan.optString("provider")=="creem"
-    val creemAvailable=BuildConfig.DEBUG && creemPlan && plan.optBoolean("checkout_available")
-    val provider=if(creemPlan)"creem" else "safepay"
-    val providerLabel=if(creemPlan)"Creem Test Mode" else "Safepay"
+    val planProvider=plan.optString("provider")
+    val creemPlan=planProvider in setOf("creem","creem_live")
+    val creemAvailable=plan.optBoolean("checkout_available") &&
+        ((planProvider=="creem" && BuildConfig.DEBUG) ||
+            (planProvider=="creem_live" && BuildConfig.DIRECT_CREEM_CHECKOUT))
+    val provider=if(creemPlan)planProvider else "safepay"
+    val providerLabel=when(provider) {
+        "creem" -> "Creem Test Mode"
+        "creem_live" -> "Creem"
+        else -> "Safepay"
+    }
     QuietCard { Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(plan.getString("name"),style=MaterialTheme.typography.titleMedium);Text("${plan.getString("currency")} ${plan.getString("price")} · $reports reports${if(days>0)" / $days days" else ""}")
         if(subscription!=null&&days>0&&subscription.getString("plan_id")!=plan.getString("id")&&!subscription.optBoolean("cancel_at_period_end"))TextButton(enabled=enabled,onClick={vm.action("Scheduling plan change") {
@@ -206,7 +213,11 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
             onChanged();vm.notice.value="Plan change scheduled. Current access is retained; payment is required for the next cycle."
         }}) { Text("Choose for next cycle") }
         if((creemAvailable||(!creemPlan&&safepay))&&(days==0||subscription==null))Button(enabled=enabled&&(days>0||inspectionId!=null),onClick={safepayConfirmOpen=true},modifier=Modifier.fillMaxWidth()) {
-            Text(if(creemPlan)"Pay with Creem in test mode" else if(safepayEnv=="production")"Pay with Safepay" else "Pay with Safepay (Sandbox)")
+            Text(when(provider) {
+                "creem" -> "Pay with Creem in test mode"
+                "creem_live" -> "Pay with Creem"
+                else -> if(safepayEnv=="production")"Pay with Safepay" else "Pay with Safepay (Sandbox)"
+            })
         }
         if(!creemPlan&&development&&(days==0||subscription==null))OutlinedButton(enabled=enabled&&(days>0||inspectionId!=null),onClick={checkoutOpen=true}) { Text("Test checkout") }
         if(days==0&&inspectionId==null)Text("Select an inspection to purchase its report.",style=MaterialTheme.typography.bodySmall)

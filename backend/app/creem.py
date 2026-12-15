@@ -22,10 +22,17 @@ TEST_SUBSCRIPTIONS = {
     'creem-pro-30d-v1': ('Pro', Decimal('5.42'), 100, 'creem_test_pro_product_id'),
     'creem-pro-plus-30d-v1': ('Pro Plus', Decimal('7.23'), 150, 'creem_test_pro_plus_product_id'),
 }
+LIVE_SUBSCRIPTIONS = {
+    'creem-pro-30d-live-v1': ('Pro', Decimal('5.42'), 100, 'creem_live_pro_product_id'),
+    'creem-pro-plus-30d-live-v1': ('Pro Plus', Decimal('7.23'), 150, 'creem_live_pro_plus_product_id'),
+}
+SUBSCRIPTIONS = TEST_SUBSCRIPTIONS | LIVE_SUBSCRIPTIONS
+SUBSCRIPTION_PROVIDERS = {key: 'creem' for key in TEST_SUBSCRIPTIONS} | {
+    key: 'creem_live' for key in LIVE_SUBSCRIPTIONS}
 
 
-def test_subscription_configured(plan_id):
-    return configured() and bool(getattr(settings, TEST_SUBSCRIPTIONS[plan_id][3]))
+def subscription_configured(plan_id):
+    return configured(SUBSCRIPTION_PROVIDERS[plan_id]) and bool(getattr(settings, SUBSCRIPTIONS[plan_id][3]))
 
 
 def safe_checkout_url(value, mode='test'):
@@ -64,12 +71,11 @@ class CreemPaymentProvider:
         self.provider = 'creem_live' if live else 'creem'
 
     def products(self):
-        products = {self.product_id: PRICE}
-        if self.mode == 'test':
-            for _, price, _, field in TEST_SUBSCRIPTIONS.values():
-                product_id = getattr(settings, field)
-                if product_id:
-                    products[product_id] = price
+        products = {self.product_id: PRICE} if self.product_id else {}
+        for _, price, _, field in (LIVE_SUBSCRIPTIONS if self.mode == 'prod' else TEST_SUBSCRIPTIONS).values():
+            product_id = getattr(settings, field)
+            if product_id:
+                products[product_id] = price
         return products
 
     def _request(self, method, path, **kwargs):

@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     creem_live_enabled: bool = False
     creem_live_api_key: str = ''
     creem_live_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_live_pro_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
+    creem_live_pro_plus_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
     creem_live_webhook_secret: str = ''
 
     @field_validator('safepay_environment')
@@ -91,10 +93,12 @@ class Settings(BaseSettings):
                          self.creem_test_pro_plus_product_id) if product]
         if len(test_products) != len(set(test_products)):
             raise ValueError('Each Creem Test Mode offer requires a distinct product')
+        live_products = [product for product in (self.creem_live_product_id, self.creem_live_pro_product_id,
+                         self.creem_live_pro_plus_product_id) if product]
         if self.creem_live_enabled and (
             self.app_env != 'production' or not self.creem_live_api_key.startswith('creem_')
-            or self.creem_live_api_key.startswith('creem_test_') or not self.creem_live_product_id
-            or self.creem_live_product_id == self.creem_test_product_id
+            or self.creem_live_api_key.startswith('creem_test_') or not live_products
+            or len(live_products) != len(set(live_products)) or set(live_products).intersection(test_products)
             or not self.creem_live_webhook_secret.strip()
             or self.creem_live_webhook_secret == self.creem_test_webhook_secret
         ):

@@ -170,43 +170,60 @@ def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,mon
     assert totals['sandbox' if live else 'verified']['gross_minor']==0
 
 
-def test_creem_pro_plus_prepaid_term_uses_verified_product(client, monkeypatch):
+@pytest.mark.parametrize(('live','tier','minor','limit'), [
+    (False,'pro-plus',723,150), (True,'pro-plus',723,150), (True,'pro',542,100),
+])
+def test_creem_prepaid_term_uses_verified_product(client, monkeypatch, live, tier, minor, limit):
     from app import creem
     from app.billing import seed_plans
     from app.db import SessionLocal
 
     user = account(client, 'creem-pro-plus')
+    environment = 'live' if live else 'test'
+    mode = 'prod' if live else 'test'
+    provider = 'creem_live' if live else 'creem'
+    plan_id = f'creem-{tier}-30d' + ('-live-v1' if live else '-v1')
     for key, value in {
-        'app_env': 'hosted-sandbox', 'public_report_base_url': 'https://example.com',
-        'creem_test_api_key': 'creem_test_fixture', 'creem_test_webhook_secret': 'fixture-signing-key',
-        'creem_test_product_id': 'prod_credit', 'creem_test_pro_plus_product_id': 'prod_proplus',
+        'app_env': 'production' if live else 'hosted-sandbox', 'public_report_base_url': 'https://example.com',
+        'creem_live_enabled': live,
+        f'creem_{environment}_api_key': 'creem_fixture',
+        f'creem_{environment}_webhook_secret': 'fixture-signing-key',
+        f'creem_{environment}_product_id': 'prod_credit',
+        f"creem_{environment}_{tier.replace('-', '_')}_product_id": 'prod_proplus',
     }.items():
         monkeypatch.setattr(settings, key, value)
     with SessionLocal.begin() as db:
         seed_plans(db)
 
-    checkout = {'id': 'ch_proplus', 'mode': 'test', 'product': 'prod_proplus', 'units': 1, 'status': 'pending'}
+    checkout = {'id': 'ch_proplus', 'mode': mode, 'product': 'prod_proplus', 'units': 1, 'status': 'pending'}
 
     def transport(self, method, path, **kwargs):
         if path == '/v1/products':
             assert kwargs['params']['product_id'] == 'prod_proplus'
-            return {'id':'prod_proplus','billing_type':'onetime','currency':'USD','price':723,'mode':'test'}
+            return {'id':'prod_proplus','billing_type':'onetime','currency':'USD','price':minor,'mode':mode,'tax_mode':'inclusive'}
         if method == 'POST':
             assert kwargs['json']['product_id'] == 'prod_proplus'
             checkout['request_id'] = kwargs['json']['request_id']
-            return checkout | {'checkout_url':'https://creem.io/test/checkout/prod_proplus/session'}
+            path = 'checkout' if live else 'test/checkout'
+            return checkout | {'checkout_url':f'https://creem.io/{path}/prod_proplus/session'}
         return checkout
 
     monkeypatch.setattr(creem.CreemPaymentProvider, '_request', transport)
+    catalog_plan = next(p for p in client.get('/api/v1/plans').json()['plans'] if p['id']==plan_id)
+    assert catalog_plan['provider']==provider and catalog_plan['checkout_available']
     order = client.post('/api/v1/payments/create', headers=user, json={
-        'plan_id':'creem-pro-plus-30d-v1','provider':'creem','idempotency_key':'fixture-pro-plus'}).json()
+        'plan_id':plan_id,'provider':provider,'idempotency_key':'fixture-pro-plus'}).json()
     assert order['kind'] == 'SUBSCRIPTION_PURCHASE'
     assert client.get('/api/v1/subscriptions/current', headers=user).json() is None
     checkout.update(status='completed', order={'type':'onetime','status':'paid','product':'prod_proplus',
-                                             'amount':723,'currency':'USD'})
-    for _ in range(2):
-        result = client.post(f"/api/v1/payments/{order['id']}/reconcile", headers=user).json()
-        assert result['status'] == 'PAID'
+                                             'amount':minor,'amount_paid':minor,'currency':'USD'})
+    event = {'id':'evt_proplus','eventType':'checkout.completed','created_at':int(time.time()*1000),'object':checkout}
+    raw = json.dumps(event).encode()
+    signature = hmac.new(b'fixture-signing-key',raw,hashlib.sha256).hexdigest()
+    webhook = f'/api/v1/payments/webhooks/{provider}'
+    assert client.post(webhook,content=raw,headers={'creem-signature':'invalid'}).status_code==401
+    assert client.post(webhook,content=raw,headers={'creem-signature':signature}).json()['status']=='PAID'
+    assert client.post(webhook,content=raw,headers={'creem-signature':signature}).json()['duplicate']
     sub = client.get('/api/v1/subscriptions/current', headers=user).json()
-    assert sub['report_limit'] == 150
+    assert sub['report_limit'] == limit
     assert len(client.get('/api/v1/subscriptions/history', headers=user).json()) == 1

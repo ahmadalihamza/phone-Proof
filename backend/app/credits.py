@@ -27,7 +27,7 @@ def seed_offers(db):
     packages=[(*offer,'PKR') for offer in PACKAGES]
     if configured():
         packages.append((PLAN_ID,'Creem test report credit','PERSONAL',int(PRICE*100),1,CURRENCY))
-    if configured('creem_live'):
+    if configured('creem_live') and settings.creem_live_product_id:
         packages.append((LIVE_PLAN_ID,'PhoneProof report credit','PERSONAL',int(PRICE*100),1,CURRENCY))
     for plan_id,name,audience,minor,quantity,currency in packages:
         if not db.get(Plan,plan_id):
@@ -57,7 +57,9 @@ def offers(audience:Literal['SHOP','PERSONAL']='PERSONAL',user=Depends(current_u
     rows=db.execute(select(Plan,CreditOffer).join(CreditOffer).where(Plan.active.is_(True),
         CreditOffer.audience==audience).order_by(Plan.price)).all()
     return {'offers':[offer_info(p,o)|{'provider':OFFER_PROVIDERS[p.id]} if p.id in OFFER_PROVIDERS else offer_info(p,o)
-                      for p,o in rows if p.id not in OFFER_PROVIDERS or configured(OFFER_PROVIDERS[p.id])],
+                        for p,o in rows if p.id not in OFFER_PROVIDERS or (
+                            configured(OFFER_PROVIDERS[p.id])
+                            and (OFFER_PROVIDERS[p.id]!='creem_live' or settings.creem_live_product_id))],
             'sandbox':settings.app_env=='development' and settings.development_payments,
             'providers':available_providers(),
             'safepay_environment':settings.safepay_environment if safepay_configured() else None}
