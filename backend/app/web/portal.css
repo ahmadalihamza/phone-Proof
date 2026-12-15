@@ -606,6 +606,42 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
   max-width: 1180px;
 }
 
+.product-site main {
+  max-width: 960px;
+}
+
+.product-site section {
+  padding-block: 26px;
+  border-bottom: 1px solid #d6ded6;
+}
+
+.product-site .product-intro {
+  padding-block: 48px;
+}
+
+.product-site p {
+  max-width: 70ch;
+  line-height: 1.6;
+}
+
+.product-plans {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr));
+  gap: 16px;
+}
+
+.product-price {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.product-site footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 24px;
+}
+
 @media (max-width: 900px) {
   .account-bar {
     grid-template-columns: minmax(0,1fr) auto;

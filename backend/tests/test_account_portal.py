@@ -13,6 +13,17 @@ from .test_platform import create
 from .test_shop_platform import account, buy
 
 
+def test_product_website_is_public_and_discloses_checkout_status(client):
+    page=client.get('/')
+    assert page.status_code==200
+    assert all(marker in page.text for marker in (
+        'PKR 1,500','PKR 2,000','Live checkout is pending',
+        'id="support"','id="terms"','id="privacy"','href="/user"',
+    ))
+    stylesheet=re.search(r'"/portal-assets/[^"]+/portal.css"',page.text).group().strip('"')
+    assert client.get(stylesheet).status_code==200
+
+
 def test_dashboard_assets_use_the_same_release_version(client):
     for path in ('/user','/account','/admin','/shop'):
         page=client.get(path)

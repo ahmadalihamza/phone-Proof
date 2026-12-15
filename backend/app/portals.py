@@ -26,6 +26,10 @@ CSP=("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/clie
      "connect-src 'self' https://accounts.google.com; frame-src https://accounts.google.com; "
      "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 
+@router.get('/',include_in_schema=False)
+def product_website():
+    return dashboard_page('product.html')
+
 
 @router.get('/shop',include_in_schema=False)
 def dashboard():
