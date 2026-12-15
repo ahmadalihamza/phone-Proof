@@ -23,11 +23,23 @@ CSP=("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/clie
 
 
 @router.get('/shop',include_in_schema=False)
+def dashboard():
+    return dashboard_page('dashboard.html')
+
+
 @router.get('/admin',include_in_schema=False)
+def administrator_dashboard():
+    return dashboard_page('admin-dashboard.html')
+
+
 @router.get('/user',include_in_schema=False)
 @router.get('/account',include_in_schema=False)
-def dashboard():
-    return FileResponse(ASSETS/'dashboard.html',media_type='text/html',headers={
+def user_dashboard():
+    return dashboard_page('user-dashboard.html')
+
+
+def dashboard_page(template:str):
+    return FileResponse(ASSETS/template,media_type='text/html',headers={
         'Cache-Control':'no-store','Content-Security-Policy':CSP,'Referrer-Policy':'no-referrer',
         'X-Content-Type-Options':'nosniff','Cross-Origin-Opener-Policy':'same-origin-allow-popups'})
 

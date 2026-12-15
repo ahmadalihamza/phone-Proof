@@ -14,7 +14,7 @@ function shopActions(s) {
 async function overview(root) {
   const [base,p,shops,audit,activity]=await Promise.all([request("admin/overview"),request("admin/platform"),
     request("admin/shops?status=PENDING"),request("admin/audit"),activityPanel("admin/activity")]);
-  root.append(stats([["Accounts",base.users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
+  root.append(stats([["Registered accounts",base.users],["Signed in · last 30 days",base.recently_signed_in_users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
     panel("Applications awaiting review",table(["Shop","City","Submitted","Review"],shops.slice(0,5).map(s=>[s.name,s.city,when(s.created_at),shopActions(s)]),"All applications have been reviewed.")),
     activity,
     panel("Settlements",table(["Environment","Currency","Gross","Refunds","Net collected"],Object.entries(p.collection_totals_by_currency).sort().flatMap(([currency,totals])=>Object.entries(totals).map(([name,amounts])=>[
@@ -85,10 +85,10 @@ export async function renderAdmin(page,root) {
   if(page==="overview")return overview(root);
   if(page==="shops")return paged(root,{limit:100,fields:[choice("status","Status",["PENDING","APPROVED","REJECTED","SUSPENDED"])],fetch:p=>request("admin/shops?"+p),headings:["Shop","City","Status","Reason","Review"],row:s=>[s.name,s.city,badge(s.status),s.reason || "—",shopActions(s)]});
   if(page==="inspections" || page==="reports")return inspections(root,page==="reports");
-  if(page==="users")return paged(root,{limit:100,fields:[field("q","Email",{required:false}),choice("role","Role",["buyer","system_admin"])],fetch:p=>request("admin/users?"+p),headings:["Email","Name","Role","Verified","Active plan","Credits","Inspections","Status","Joined",""],row:u=>[
+  if(page==="users")return paged(root,{limit:100,fields:[field("q","Name or email",{required:false}),choice("role","Role",["buyer","system_admin"]),field("activity","Activity",{choices:[["","All accounts"],["recent","Signed in during the past 30 days"],["never","No sign-in recorded"],["suspended","Suspended"]]})],fetch:p=>request("admin/users?"+p),headings:["Email","Name","Role","Verified","Active plan","Credits","Inspections","Status","Joined","Last sign-in",""],row:u=>[
     u.email,u.display_name || "—",label(u.role),u.email_verified?"Verified":"Unverified",
     u.active_subscription ? u.active_subscription.plan_name : "None",u.credit_balance ?? 0,u.inspections_count ?? 0,
-    u.suspended?"Suspended":"Active",when(u.created_at),
+    u.suspended?"Suspended":"Enabled",when(u.created_at),u.last_sign_in_at?when(u.last_sign_in_at):"No sign-in recorded",
     u.role==="system_admin"?"Operator-managed":button(u.suspended?"Reactivate":"Suspend",()=>decide(u.suspended?"Reactivate account":"Suspend account",u.email,reason=>request("admin/users/"+u.id+"/status",{suspended:!u.suspended,reason}),true))
   ]});
   if(page==="subscriptions")return paged(root,{limit:50,fields:[field("q","User email or plan",{required:false}),choice("status","Status",["ACTIVE","EXPIRED","CANCELLED","SUSPENDED"])],fetch:p=>request("admin/subscriptions?"+p),headings:["User","Plan","Status","Usage","Period","Renewal / Cancel","Provider"],row:s=>[

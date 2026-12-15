@@ -525,3 +525,94 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
   display: block;
   margin-top: 5px;
 }
+
+.admin-dashboard {
+  background: #f1f4f8;
+}
+
+.admin-dashboard aside {
+  background: #182336;
+  gap: 22px;
+}
+
+.admin-dashboard .brand {
+  font-size: 19px;
+}
+
+.admin-dashboard nav a:is(:hover,:focus-visible) {
+  background: #2b3a52;
+}
+
+.admin-dashboard nav a[aria-current] {
+  background: #dbe9ff;
+  color: #163765;
+}
+
+.admin-dashboard .stat:first-child {
+  background: #e1ebff;
+}
+
+.account-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  gap: 16px 24px;
+  margin: 0;
+  padding: 16px clamp(14px,4vw,64px);
+  background: #fff;
+}
+
+.account-bar .brand {
+  text-decoration: none;
+  color: #133f34;
+}
+
+.account-bar .mark {
+  color: #133f34;
+}
+
+.account-bar nav {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.account-bar nav a {
+  color: #164538;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.account-bar nav a:is(:hover,:focus-visible) {
+  background: #edf4ee;
+}
+
+.account-bar #session {
+  position: static;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+}
+
+.account-bar #session[hidden] {
+  display: none;
+}
+
+.account-bar #identity,.account-bar .exit {
+  color: #164538;
+}
+
+.user-dashboard main {
+  max-width: 1180px;
+}
+
+@media (max-width: 900px) {
+  .account-bar {
+    grid-template-columns: minmax(0,1fr) auto;
+  }
+
+  .account-bar nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

@@ -19,7 +19,12 @@ def test_account_activity_and_admin_paid_subscription_are_scoped(client):
     admin = account(client, 'portal-operator', True)
     inspection, _ = create(client, member)
     purchase = buy(client, member, 'dealer')
-    assert client.get('/user').status_code == 200
+    admin_page, member_page, shop_page = (client.get(path) for path in ('/admin','/user','/shop'))
+    assert all(page.status_code == 200 for page in (admin_page,member_page,shop_page))
+    assert '<body class="admin-dashboard">' in admin_page.text
+    assert '<body class="user-dashboard">' in member_page.text
+    assert client.get('/account').text == member_page.text
+    assert len({page.text for page in (admin_page,member_page,shop_page)}) == 3
     assert client.get(api+'/account/activity').status_code == 401
     data = client.get(api+'/account/activity', headers=member).json()
     assert data['stats']['inspections'] == 1
@@ -27,6 +32,13 @@ def test_account_activity_and_admin_paid_subscription_are_scoped(client):
     assert data['recent_inspections'][0]['id'] == inspection
     assert client.get(api+f'/account/inspections/{inspection}', headers=separate).status_code == 404
     assert client.get(api+'/admin/subscriptions', headers=member).status_code == 403
+    assert client.get(api+'/admin/users?activity=recent', headers=member).status_code == 403
+    assert client.post(api+'/auth/login',json={'email':'account-portal@example.com','password':'platform-test-password'}).status_code == 200
+    assert client.get(api+'/admin/overview',headers=admin).json()['recently_signed_in_users'] >= 1
+    recent = client.get(api+'/admin/users?q=account-portal&activity=recent',headers=admin).json()
+    assert len(recent) == 1 and recent[0]['last_sign_in_at'] is not None
+    assert client.get(api+'/admin/users?q=account-portal&activity=never',headers=admin).json() == []
+    assert len(client.get(api+'/admin/users?q=separate-user&activity=never',headers=admin).json()) == 1
     subs = client.get(api+'/admin/subscriptions?q=account-portal&status=ACTIVE&limit=1', headers=admin).json()
     assert len(subs) == 1 and subs[0]['transaction_id'] == purchase['id']
     assert client.get(api+'/admin/subscriptions?status=ACTIVE&offset=1', headers=admin).json() == []

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter,Depends,HTTPException,Query
 from fastapi.responses import HTMLResponse
 from sqlalchemy import case,select,func
@@ -15,9 +15,14 @@ from .audit import audit
 router=APIRouter(prefix='/api/v1/admin',tags=['Administration'])
 page_router=APIRouter()
 
+SIGN_IN_EVENTS=('LOGIN','GOOGLE_LOGIN')
+
 @router.get('/overview')
 def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    since=utcnow()-timedelta(days=30)
     return {'users':db.scalar(select(func.count()).select_from(User)),
+            'recently_signed_in_users':db.scalar(select(func.count(func.distinct(User.id))).select_from(User).join(
+                Audit,Audit.actor_id==User.id).where(Audit.event.in_(SIGN_IN_EVENTS),Audit.created_at>=since,User.suspended.is_(False))),
             'inspections':db.scalar(select(func.count()).select_from(Inspection)),
             'signed_reports':db.scalar(select(func.count()).select_from(Report)),
             'active_subscriptions':db.scalar(select(func.count()).select_from(Subscription).where(Subscription.status=='ACTIVE',Subscription.current_period_end>utcnow())),
@@ -26,13 +31,24 @@ def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
             'development_payment_total_is_not_revenue':True}
 
 @router.get('/users')
-def users(q:str='',role:str='',offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
-    query=select(User).where(User.email.contains(q[:100],autoescape=True))
+def users(q:str='',role:str='',activity:str='',offset:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
+    now=utcnow()
+    logins=(select(Audit.actor_id,func.max(Audit.created_at).label('last_sign_in'))
+            .where(Audit.event.in_(SIGN_IN_EVENTS)).group_by(Audit.actor_id).subquery())
+    term=q.strip()[:100]
+    query=select(User,logins.c.last_sign_in).outerjoin(logins,logins.c.actor_id==User.id)
+    if term:
+        query=query.where(User.email.icontains(term,autoescape=True) | User.display_name.icontains(term,autoescape=True))
     if role:
         query=query.where(User.role==role)
-    rows=list(db.scalars(query.order_by(User.email).offset(offset).limit(limit)))
-    user_ids=[u.id for u in rows]
-    now=utcnow()
+    if activity=='recent':
+        query=query.where(logins.c.last_sign_in>=now-timedelta(days=30),User.suspended.is_(False))
+    elif activity=='never':
+        query=query.where(logins.c.last_sign_in.is_(None))
+    elif activity=='suspended':
+        query=query.where(User.suspended.is_(True))
+    rows=db.execute(query.order_by(User.email,User.id).offset(offset).limit(limit)).all()
+    user_ids=[u.id for u,_ in rows]
     inspection_counts=dict(db.execute(select(Inspection.owner_id,func.count()).where(Inspection.owner_id.in_(user_ids)).group_by(Inspection.owner_id)).all()) if user_ids else {}
     wallet_keys=['user:'+uid for uid in user_ids]
     credit_balances=dict(db.execute(select(CreditEntry.wallet,func.coalesce(func.sum(CreditEntry.quantity),0)).where(CreditEntry.wallet.in_(wallet_keys)).group_by(CreditEntry.wallet)).all()) if wallet_keys else {}
@@ -43,9 +59,10 @@ def users(q:str='',role:str='',offset:int=Query(0,ge=0),limit:int=Query(100,ge=1
                 subs_by_user[sub.user_id]={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan.name,'current_period_end':sub.current_period_end,'report_limit':sub.report_limit}
     return [{'id':u.id,'email':u.email,'display_name':u.display_name,'role':u.role,'suspended':bool(u.suspended),
              'email_verified':u.email_verified_at is not None,'created_at':u.created_at,
+             'last_sign_in_at':as_utc(last_sign_in) if last_sign_in else None,
              'inspections_count':inspection_counts.get(u.id,0),
              'credit_balance':credit_balances.get('user:'+u.id,0),
-             'active_subscription':subs_by_user.get(u.id)} for u in rows]
+             'active_subscription':subs_by_user.get(u.id)} for u,last_sign_in in rows]
 
 
 @router.get('/subscriptions')

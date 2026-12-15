@@ -45,7 +45,7 @@ async function googleButton(host, turn) {
 async function login(register=false) {
   const turn=++generation;showSignedOut();notice();
   const portalKey=userPortal?"user":"shop";
-  byId("context").textContent=area+" workspace";title(register?(userPortal?"Create user account":"Create shop account"):"Sign in");
+  byId("context").textContent=area+" workspace";title(register?(userPortal?"Create user account":"Create shop account"):admin?"Administrator sign-in":"Sign in");
   const fields=[field("email","Email",{type:"email",autocomplete:"username"}),field("password","Password",{type:"password",minLength:12,maxLength:128,autocomplete:register?"new-password":"current-password"})];
   if(admin)fields.push(field("otp","Authenticator code",{required:false,inputMode:"numeric",pattern:"[0-9]{6}",autocomplete:"one-time-code"}));
   const f=form(fields,register?"Create account":"Sign in",async data=>{
@@ -105,7 +105,7 @@ async function start() {
   byId("session").hidden=false;byId("identity").textContent=identity.display_name || identity.email;
   if(admin && identity.role!=="system_admin") {
     byId("nav").replaceChildren();byId("actions").replaceChildren();title("Administrator access required");
-    byId("content").replaceChildren(link("Open shop dashboard","/shop","button"));byId("content").setAttribute("aria-busy","false");return;
+    byId("content").replaceChildren(link("Open my account","/user","button"));byId("content").setAttribute("aria-busy","false");return;
   }
   if(!admin && !userPortal)shop=(await request("shop/profile")).shop;
   if(turn===generation)await render();

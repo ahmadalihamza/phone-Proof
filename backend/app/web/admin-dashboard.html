@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#182336"><title>PhoneProof Admin</title>
+<link rel="stylesheet" href="/portal-assets/portal.css"><script type="module" src="/portal-assets/portal.js"></script>
+</head>
+<body class="admin-dashboard">
+<a class="skip" href="#work">Skip to content</a>
+<div class="layout">
+  <aside>
+    <a class="brand" href="/admin"><span class="mark" aria-hidden="true">✓</span> PhoneProof Admin</a>
+    <span id="workspace" hidden></span>
+    <nav id="nav" aria-label="Administration"></nav>
+    <div id="session" hidden><span id="identity"></span><button class="exit" id="logout">Sign out</button></div>
+  </aside>
+  <main id="work" tabindex="-1">
+    <header><div><span id="context">Platform administration</span><h1 id="title">Administrator sign-in</h1></div><div id="actions"></div></header>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <div id="content" aria-busy="true">Loading…</div>
+  </main>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div><button id="close-dialog" class="quiet">Close</button></dialog>
+</body>
+</html>

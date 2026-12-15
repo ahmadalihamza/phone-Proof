@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f6f2"><title>PhoneProof · My account</title>
+<link rel="stylesheet" href="/portal-assets/portal.css"><script type="module" src="/portal-assets/portal.js"></script>
+</head>
+<body class="user-dashboard">
+<a class="skip" href="#work">Skip to content</a>
+<header class="account-bar">
+  <a class="brand" href="/user"><span class="mark" aria-hidden="true">✓</span> PhoneProof</a>
+  <span id="workspace" hidden></span>
+  <nav id="nav" aria-label="My account"></nav>
+  <div id="session" hidden><span id="identity"></span><button class="exit" id="logout">Sign out</button></div>
+</header>
+<main id="work" tabindex="-1">
+  <header><div><span id="context">Personal account</span><h1 id="title">My account</h1></div><div id="actions"></div></header>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <div id="content" aria-busy="true">Loading…</div>
+</main>
+<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div><button id="close-dialog" class="quiet">Close</button></dialog>
+</body>
+</html>
