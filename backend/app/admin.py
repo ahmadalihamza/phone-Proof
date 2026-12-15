@@ -22,7 +22,7 @@ def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
     since=utcnow()-timedelta(days=30)
     return {'users':db.scalar(select(func.count()).select_from(User)),
             'recently_signed_in_users':db.scalar(select(func.count(func.distinct(User.id))).select_from(User).join(
-                Audit,Audit.actor_id==User.id).where(Audit.event.in_(SIGN_IN_EVENTS),Audit.created_at>=since,User.suspended.is_(False))),
+                Audit,Audit.actor_id==User.id).where(Audit.event.in_(SIGN_IN_EVENTS),Audit.created_at>=since,User.suspended==0)),
             'inspections':db.scalar(select(func.count()).select_from(Inspection)),
             'signed_reports':db.scalar(select(func.count()).select_from(Report)),
             'active_subscriptions':db.scalar(select(func.count()).select_from(Subscription).where(Subscription.status=='ACTIVE',Subscription.current_period_end>utcnow())),
@@ -42,11 +42,11 @@ def users(q:str='',role:str='',activity:str='',offset:int=Query(0,ge=0),limit:in
     if role:
         query=query.where(User.role==role)
     if activity=='recent':
-        query=query.where(logins.c.last_sign_in>=now-timedelta(days=30),User.suspended.is_(False))
+        query=query.where(logins.c.last_sign_in>=now-timedelta(days=30),User.suspended==0)
     elif activity=='never':
         query=query.where(logins.c.last_sign_in.is_(None))
     elif activity=='suspended':
-        query=query.where(User.suspended.is_(True))
+        query=query.where(User.suspended!=0)
     rows=db.execute(query.order_by(User.email,User.id).offset(offset).limit(limit)).all()
     user_ids=[u.id for u,_ in rows]
     inspection_counts=dict(db.execute(select(Inspection.owner_id,func.count()).where(Inspection.owner_id.in_(user_ids)).group_by(Inspection.owner_id)).all()) if user_ids else {}
