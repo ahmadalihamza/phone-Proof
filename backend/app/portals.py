@@ -1,9 +1,10 @@
 """Same-origin browser sessions using the existing PhoneProof authentication authority."""
 from datetime import timedelta
+from hashlib import sha256
 import html
 import secrets
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import select, update
@@ -15,6 +16,10 @@ from .audit import audit
 
 router=APIRouter(tags=['Web dashboards'])
 ASSETS=Path(__file__).with_name('web')
+PortalAsset = Literal['portal.css','portal.js','portal-ui.js','portal-shop.js','portal-admin.js','portal-user.js']
+PORTAL_ASSET_VERSION = sha256(b''.join(
+    (ASSETS/name).read_bytes() for name in get_args(PortalAsset)
+)).hexdigest()[:16]
 DB=Depends(get_db,scope='function')
 CSP=("default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; "
      "style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data:; "
@@ -39,15 +44,29 @@ def user_dashboard():
 
 
 def dashboard_page(template:str):
-    return FileResponse(ASSETS/template,media_type='text/html',headers={
+    page=(ASSETS/template).read_text(encoding='utf-8').replace(
+        '"/portal-assets/',f'"/portal-assets/{PORTAL_ASSET_VERSION}/')
+    return HTMLResponse(page,headers={
         'Cache-Control':'no-store','Content-Security-Policy':CSP,'Referrer-Policy':'no-referrer',
         'X-Content-Type-Options':'nosniff','Cross-Origin-Opener-Policy':'same-origin-allow-popups'})
 
 
 @router.get('/portal-assets/{asset}',include_in_schema=False)
-def assets(asset:Literal['portal.css','portal.js','portal-ui.js','portal-shop.js','portal-admin.js','portal-user.js']):
+def assets(asset:PortalAsset):
+    return asset_response(asset,'no-cache')
+
+
+@router.get('/portal-assets/{version}/{asset}',include_in_schema=False)
+def versioned_assets(version:str,asset:PortalAsset):
+    if version != PORTAL_ASSET_VERSION:
+        raise HTTPException(404,'Dashboard asset version not found')
+    return asset_response(asset,'public, max-age=31536000, immutable')
+
+
+def asset_response(asset:PortalAsset,cache_control:str):
     media_type='text/css' if asset.endswith('.css') else 'text/javascript'
-    return FileResponse(ASSETS/asset,media_type=media_type,headers={'X-Content-Type-Options':'nosniff'})
+    return FileResponse(ASSETS/asset,media_type=media_type,headers={
+        'Cache-Control':cache_control,'X-Content-Type-Options':'nosniff'})
 
 
 @router.get('/payments/return',include_in_schema=False)

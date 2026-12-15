@@ -79,6 +79,14 @@ print(code_at(secret,int(time.time()//30)))
         personal.get_by_role('button',name='Create account').click()
         expect(personal.get_by_role('heading',name='Activity overview')).to_be_visible()
         expect(personal.get_by_text('No inspections synced from your phone yet.')).to_be_visible()
+        for width in (1360,390):
+            personal.set_viewport_size({'width':width,'height':820})
+            nav=personal.get_by_role('navigation',name='My account')
+            assert nav.evaluate("node => getComputedStyle(node).display")=='flex'
+            assert personal.locator('.account-bar').bounding_box()['height']<160
+            assert personal.evaluate('document.documentElement.scrollWidth === window.innerWidth')
+        personal.get_by_role('link',name='Payments & receipts').click()
+        expect(personal.get_by_role('heading',name='Payments & receipts',exact=True)).to_be_visible()
         assert personal_context.request.get(origin+'/api/v1/admin/subscriptions').status == 403
         admin.get_by_role('navigation').get_by_role('link',name='Accounts').click()
         expect(admin.get_by_role('cell',name='platform-personal@example.com')).to_be_visible()

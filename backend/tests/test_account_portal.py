@@ -2,6 +2,7 @@ from uuid import uuid4
 import hashlib
 import hmac
 import json
+import re
 import time
 
 from app.config import settings
@@ -10,6 +11,24 @@ import pytest
 
 from .test_platform import create
 from .test_shop_platform import account, buy
+
+
+def test_dashboard_assets_use_the_same_release_version(client):
+    for path in ('/user','/account','/admin','/shop'):
+        page=client.get(path)
+        assert page.headers['cache-control']=='no-store'
+        urls=re.findall(r'"/portal-assets/([a-f0-9]{16})/(portal\.(?:js|css))"',page.text)
+        assert len(urls)==2 and urls[0][0]==urls[1][0]
+        assert {asset for _,asset in urls}=={'portal.js','portal.css'}
+    version=urls[0][0]
+    css=client.get(f'/portal-assets/{version}/portal.css')
+    assert css.status_code==200 and '.account-bar nav' in css.text
+    assert 'immutable' in css.headers['cache-control']
+    script=client.get(f'/portal-assets/{version}/portal.js')
+    for module in re.findall(r'from "\./(portal-[a-z]+\.js)"',script.text):
+        assert client.get(f'/portal-assets/{version}/{module}').status_code==200
+    assert client.get('/portal-assets/portal.css').headers['cache-control']=='no-cache'
+    assert client.get('/portal-assets/old-release/portal.css').status_code==404
 
 
 def test_account_activity_and_admin_paid_subscription_are_scoped(client):
