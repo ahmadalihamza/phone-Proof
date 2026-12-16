@@ -1,6 +1,6 @@
-import {activityPanel, request, button, link, panel, stats, group, when, label, badge, money, table, field, form, dialog, close, decide, refresh, paged, showInspection, notice} from "./portal-ui.js";
+import {el, activityPanel, request, button, link, panel, stats, group, when, label, badge, money, table, field, form, dialog, close, decide, refresh, paged, showInspection, notice} from "./portal-ui.js";
 
-export const adminPages={overview:"Overview",shops:"Shop applications",inspections:"Inspections",reports:"Reports",users:"Accounts",subscriptions:"Subscriptions",packages:"Packages",payments:"Payments",audit:"Audit history",support:"Support",settings:"System settings"};
+export const adminPages={overview:"Overview",transfers:"Easypaisa review",shops:"Shop applications",inspections:"Inspections",reports:"Reports",users:"Accounts",subscriptions:"Subscriptions",packages:"Packages",payments:"Payments",audit:"Audit history",support:"Support",settings:"System settings"};
 const choice=(key,title,values)=>field(key,title,{choices:[["","All"],...values.map(s=>[s,label(s)])]});
 const providerName=p=>({creem:"Creem Test Mode",creem_live:"Creem Live",development:"Development sandbox",safepay:"Safepay Sandbox"})[p] || label(p);
 function shopActions(s) {
@@ -12,9 +12,10 @@ function shopActions(s) {
   return actions;
 }
 async function overview(root) {
-  const [base,p,shops,audit,activity]=await Promise.all([request("admin/overview"),request("admin/platform"),
+  const [counts,base,p,shops,audit,activity]=await Promise.all([request("admin/transfers/summary"),request("admin/overview"),request("admin/platform"),
     request("admin/shops?status=PENDING"),request("admin/audit"),activityPanel("admin/activity")]);
-  root.append(stats([["Registered accounts",base.users],["Signed in · last 30 days",base.recently_signed_in_users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
+  root.append(panel("Easypaisa",link((counts.PENDING || 0)+" awaiting review →","#transfers","button")),
+    stats([["Registered accounts",base.users],["Signed in · last 30 days",base.recently_signed_in_users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
     panel("Applications awaiting review",table(["Shop","City","Submitted","Review"],shops.slice(0,5).map(s=>[s.name,s.city,when(s.created_at),shopActions(s)]),"All applications have been reviewed.")),
     activity,
     panel("Settlements",table(["Environment","Currency","Gross","Refunds","Net collected"],Object.entries(p.collection_totals_by_currency).sort().flatMap(([currency,totals])=>Object.entries(totals).map(([name,amounts])=>[
@@ -23,6 +24,48 @@ async function overview(root) {
     panel("Payments",table(["Provider","Status","Orders","Total"],p.transactions.map(t=>[providerName(t.provider),badge(t.status),t.orders,money(t.amount_minor,t.currency)]),"No payment activity.")),
     panel("Credit movements",table(["Entry","Quantity"],Object.entries(p.credit_movements).map(([k,v])=>[label(k),v]),"No credit movements.")),
     panel("Recent activity",table(["Action","Time"],audit.slice(0,6).map(a=>[label(a.event),when(a.created_at)]),"No audit events.")));
+}
+function reviewTransfer(t) {
+  const image=el("img",null,"proof");
+  image.src="/api/v1/admin/transfers/"+t.id+"/proof";
+  image.alt="Receipt unavailable. Refresh before reviewing.";
+  const send=async data=>{
+    const result=await request("admin/transfers/"+t.id+"/review",data);
+    close();image.removeAttribute("src");await refresh();
+    notice(result.status==="APPROVED"?"Subscription activated.":"Rejected. Customer notified.");
+  };
+  dialog("Review deposit",el("strong",t.email+" · "+t.name+" · PKR "+t.price),
+    el("p","Submitted ID "+t.reference+" · "+when(t.created_at)),image,
+    el("p","Check your Easypaisa activity. Confirm the recipient, amount, date and sender. A screenshot alone cannot prove payment."),
+    form([field("reference","Transaction ID from your wallet",{pattern:"[0-9]{6,30}",autocomplete:"off"})],
+      "Confirm deposit & activate",async d=>{
+        if(window.confirm("Received PKR "+t.price+" for "+t.email+"? This activates "+t.name+" immediately."))
+          await send({...d,received:true,action:"APPROVED"});
+      }),
+    form([field("reason","Reason for customer",{minLength:5,maxLength:300})],"Reject payment",async d=>{
+      if(window.confirm("Reject this request and remove its screenshot?")) await send({...d,action:"REJECTED"});
+    }));
+}
+async function transfers(root) {
+  const counts=await request("admin/transfers/summary");
+  root.append(stats(["PENDING","APPROVED","REJECTED"].map(k=>[label(k),counts[k] || 0])));
+  return paged(root,{limit:40,fields:[field("q","Email or transaction ID",{required:false}),choice("status","Decision",["PENDING","APPROVED","REJECTED"])],
+    fetch:p=>request("admin/transfers?"+p),headings:["Received","Customer","Plan","PKR","Transaction ID","Status","Decision"],
+    row:t=>[when(t.created_at),t.email,t.name,t.price,t.reference,badge(t.status),
+      t.has_proof?button("Review",()=>reviewTransfer(t)):group(el("span",t.reason || "Activated"),el("small",when(t.reviewed_at)))],
+    empty:"No matching transfers."});
+}
+function editPlan(p) {
+  const initial=p || {id:"ep-",name:"",price:"",report_limit:100,period_days:30,active:true};
+  const fields=[field("name","Name",{value:initial.name,minLength:2,maxLength:100}),
+    field("price","Price in PKR",{type:"number",min:1,step:1,value:initial.price}),
+    field("report_limit","Reports",{type:"number",min:1,max:100000,value:initial.report_limit}),
+    field("period_days","Days",{type:"number",min:1,max:366,value:initial.period_days})];
+  if(!p)fields.unshift(field("id","Unique plan ID",{value:"ep-",pattern:"ep-[a-z0-9_]{1,47}"}));
+  dialog(p?"Edit "+p.name:"New Easypaisa plan",form(fields,"Save",async d=>{
+    await request("admin/plans",{...d,id:p?p.id:d.id,active:initial.active,report_limit:Number(d.report_limit),period_days:Number(d.period_days),create_only:!p});
+    close();await refresh();notice("Plan saved. Existing purchases keep their original terms.");
+  }));
 }
 async function packages(root) {
   const [rows, plans] = await Promise.all([request("admin/credit-offers"), request("admin/plans")]);
@@ -38,7 +81,12 @@ async function packages(root) {
       await request("admin/credit-offers",{id:d.id,name:d.name,audience:d.audience,quantity:Number(d.quantity),amount_minor:Number(whole)*100+Number(fraction.padEnd(2,"0"))});
       close();await refresh();notice("Package version created.");
     }))));
-  const standardPlans = plans.filter(p => !p.is_credit_offer);
+  root.prepend(panel("Easypaisa plans",
+    button("New plan",()=>editPlan(null)),table(["Name","Price","Reports","Days","Availability","Manage"],
+      plans.filter(p=>p.id.startsWith("ep-")).map(p=>[p.name,"PKR "+p.price,p.report_limit,p.period_days,badge(p.active?"ACTIVE":"ARCHIVED"),
+      group(button("Edit",()=>editPlan(p)),button(p.active?"Archive":"Restore",()=>decide(p.active?"Archive plan":"Restore plan",p.name,
+        ()=>request("admin/plans",{id:p.id,name:p.name,price:p.price,report_limit:p.report_limit,period_days:p.period_days,active:!p.active}))))]))));
+  const standardPlans = plans.filter(p => !p.is_credit_offer && !p.id.startsWith("ep-"));
   root.append(panel("Subscription & single-report plans",
     table(["Plan","ID","Price","Reports","Days","Status"],standardPlans.map(p=>[
       p.name,p.id,`${p.currency} ${p.price}`,p.report_limit,p.period_days || "Single report",p.active?"Active":"Inactive"
@@ -82,14 +130,25 @@ async function payments(root) {
     panel("Payment verification",table(["Transaction","Provider","Attempts","Last check","Error"],b.payment_attempts.map(a=>[a.transaction_id,a.provider,a.verification_count,when(a.last_checked_at),a.last_error || "—"]),"No verification attempts.")));
 }
 export async function renderAdmin(page,root) {
+  if(page==="transfers")return transfers(root);
   if(page==="overview")return overview(root);
   if(page==="shops")return paged(root,{limit:100,fields:[choice("status","Status",["PENDING","APPROVED","REJECTED","SUSPENDED"])],fetch:p=>request("admin/shops?"+p),headings:["Shop","City","Status","Reason","Review"],row:s=>[s.name,s.city,badge(s.status),s.reason || "—",shopActions(s)]});
   if(page==="inspections" || page==="reports")return inspections(root,page==="reports");
+  if(page==="users")root.append(group(button("Invite user",()=>dialog("Invite buyer",form([
+    field("email","Email",{type:"email"}),field("display_name","Display name",{maxLength:80,required:false})
+  ],"Create & send setup code",async d=>{
+    await request("admin/users/invite",d);close();await refresh();notice("Setup code queued. The user can set a password through password recovery.");
+  })))));
   if(page==="users")return paged(root,{limit:100,fields:[field("q","Name or email",{required:false}),choice("role","Role",["buyer","system_admin"]),field("activity","Activity",{choices:[["","All accounts"],["recent","Signed in during the past 30 days"],["never","No sign-in recorded"],["suspended","Suspended"]]})],fetch:p=>request("admin/users?"+p),headings:["Email","Name","Role","Verified","Active plan","Credits","Inspections","Status","Joined","Last sign-in",""],row:u=>[
     u.email,u.display_name || "—",label(u.role),u.email_verified?"Verified":"Unverified",
     u.active_subscription ? u.active_subscription.plan_name : "None",u.credit_balance ?? 0,u.inspections_count ?? 0,
     u.suspended?"Suspended":"Enabled",when(u.created_at),u.last_sign_in_at?when(u.last_sign_in_at):"No sign-in recorded",
-    u.role==="system_admin"?"Operator-managed":button(u.suspended?"Reactivate":"Suspend",()=>decide(u.suspended?"Reactivate account":"Suspend account",u.email,reason=>request("admin/users/"+u.id+"/status",{suspended:!u.suspended,reason}),true))
+    u.role==="system_admin"?"Operator-managed":u.email.endsWith("@deleted.invalid")?"Deleted":group(
+      button("Edit",()=>dialog(u.email,form([field("display_name","Display name",{value:u.display_name || "",maxLength:80,required:false})],"Save",async d=>{
+        await request("admin/users/"+u.id+"/manage",d);close();await refresh();
+      }))),
+      button("Sign out everywhere",()=>decide("Revoke sessions",u.email,()=>request("admin/users/"+u.id+"/manage",{display_name:"",revoke:true}))),
+      button(u.suspended?"Reactivate":"Suspend",()=>decide(u.suspended?"Reactivate account":"Suspend account",u.email,reason=>request("admin/users/"+u.id+"/status",{suspended:!u.suspended,reason}),true)))
   ]});
   if(page==="subscriptions")return paged(root,{limit:50,fields:[field("q","User email or plan",{required:false}),choice("status","Status",["ACTIVE","EXPIRED","CANCELLED","SUSPENDED"])],fetch:p=>request("admin/subscriptions?"+p),headings:["User","Plan","Status","Usage","Period","Renewal / Cancel","Provider"],row:s=>[
     s.user_email,s.plan_name || s.plan_id,badge(s.status),`${s.reports_used} / ${s.report_limit}`,

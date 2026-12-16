@@ -32,7 +32,48 @@ private data class BillingData(val entitlements:JSONObject,val plans:JSONObject,
 @Composable
 fun BillingPanel(vm:InspectionViewModel) {
     val session=rememberScreenSession(vm)
-    key(session) { BillingContent(vm,session) }
+    key(session) {
+        if(BuildConfig.DIRECT_CREEM_CHECKOUT && session.origin==BuildConfig.API_BASE_URL) {
+            var revision by remember { mutableIntStateOf(0) }
+            var history by remember { mutableStateOf(false) }
+            TransferPanel(vm,session) { revision++ }
+            TextButton(onClick={history=!history}) { Text(if(history) "Hide account details" else "Access & payment history") }
+            if(history) key(revision) { BillingContent(vm,session) }
+        } else if(BuildConfig.PLAY_DISTRIBUTION) ReportAccess(vm,session)
+        else BillingContent(vm,session)
+    }
+}
+
+@Composable
+private fun ReportAccess(vm:InspectionViewModel, session:ScreenSession) {
+    val context=LocalContext.current
+    var attempt by remember { mutableIntStateOf(0) }
+    var access by remember { mutableStateOf<JSONObject?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(attempt) {
+        failed=false
+        try {
+            val result=withContext(Dispatchers.IO) { JSONObject(session.api(context).call("billing/entitlements")) }
+            session.requireCurrent(vm)
+            access=result
+        } catch(e:CancellationException) { throw e }
+        catch(_:Exception) { failed=true }
+    }
+    if(failed) {
+        Text("Couldn’t load report access.")
+        TextButton(onClick={attempt++}) { Text("Retry") }
+    } else if(access==null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    access?.let { e ->
+        Text("Cloud reports remaining",style=MaterialTheme.typography.titleMedium)
+        Text(e.getInt("remaining").toString(),style=MaterialTheme.typography.displaySmall)
+        when(e.optString("source")) {
+            "monthly_free" -> Text("${e.getInt("monthly_limit")} free each month · Resets ${e.getString("resets_at").take(10)} UTC")
+            "trial" -> Text("Trial ends ${e.getString("trial_expires_at").take(10)}")
+            "payment_required" -> if(e.optBoolean("verification_required")) Text("Verify your email for free monthly reports.")
+            else -> Text(readableLabel(e.optString("source")))
+        }
+        Text("You can keep inspecting and saving results offline.")
+    }
 }
 
 @Composable
@@ -154,10 +195,11 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                 }
             }
             1 -> {
-                billing.plans.optString("payment_notice").takeIf { it.isNotBlank() }?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
+                if(!BuildConfig.DIRECT_CREEM_CHECKOUT) billing.plans.optString("payment_notice").takeIf { it.isNotBlank() }?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
                 val plans=billing.plans.getJSONArray("plans")
                 for(index in 0 until plans.length()) {
                     val plan=plans.getJSONObject(index)
+                    if(BuildConfig.DIRECT_CREEM_CHECKOUT && plan.optString("provider")!="creem_live") continue
                     key(session,plan.getString("id")) { PlanCard(vm,plan,selected?.id,current,safepay,safepayEnv,development,busy==null,onLaunchSafepay=::launchSafepayBrowser) { refresh++;section=2 } }
                 }
             }

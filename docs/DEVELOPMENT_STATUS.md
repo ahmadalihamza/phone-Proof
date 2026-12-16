@@ -109,3 +109,23 @@ See [acceptance matrix](TEST_REPORT.md), [demo and physical checklist](DEMO_SCRI
 | Schema | `models.py`, `backend/migrations/env.py`, November 28 shop platform and report delivery revisions |
 | Android | `MainActivity.kt`, `ShopSharing.kt`, `InspectionStages.kt`, `PlatformAccount.kt`, `AccountReports.kt`, `SyncWorker.kt`, `GraphicsObservation.kt`, `AdvancedObservations.kt`, `DiagnosticsEngine.kt` |
 | Verification and CI | `test_shop_platform.py`, `test_reference_specs.py`, `test_postgresql.py`, `AuthBackendAcceptanceTest.kt`, `verify_android_backend.py`, `verify_platform_browser.py`, `.github/workflows/ci.yml` |
+
+## 2026-12-15 | Signed staging and account lifecycle
+
+Checkpoint e4e1a7a on codex/shop-platform. Local safety branch codex/pre-release-e4e1a7a.
+Baseline and final inventory checks preserved 376 definitions, 326 enabled, 61 weighted. Scoring unchanged.
+
+- backend/app/erasure.py, main.py, inspections.py, operations.py, migrations/env.py and migrations/versions/20261215_monthly.py implement password or fresh Google proof, erasure of account credentials and mutable profile data, session removal, pairing withdrawal, a retryable photo cleanup queue and hosted outbox polling. Immutable submissions and signed reports remain. Review minimization and assisted deletion before public use.
+- backend/app/billing.py, config.py and web/portal-user.js add a configurable verified monthly pool. Monthly slots expire at UTC month rollover. Gmail dots, plus aliases and googlemail.com share one pool. Different inboxes cannot be correlated reliably. Keep the JWT secret stable through month end. Existing issued report usage is retained.
+- backend/app/portals.py and web/product.html serve dedicated public information pages. web/portal.js and portal-user.js support deletion. AccountReports, BillingPanel, PlatformAccount, GoogleAccountButton, ScannerScreen, ApiErrorMessage and app/build.gradle.kts separate Play access from checkout, disable IMEI entry on Play and add account erasure.
+- backend/app/readiness.py deletes the exact probe version on versioned storage. New tests in test_release_increment.py and test_google_auth.py.
+- tools/build-staging.ps1 uses separate Windows DPAPI-protected credentials. See android-setup.md. Signed outputs target staging only.
+- First offline Gradle attempt failed due to missing cached artifacts. Online QA JVM tests and variant compilation succeeded. Initial backend run 194 passed, 11 skipped, 4 failed. Registered EvidencePurge in Alembic metadata. Migration and login rate limit rerun 5 passed. Account, Google and portal rerun 54 passed. No physical device attached.
+- Continue with EXTERNAL_BLOCKERS.md. Do not issue a production build from this staging setup.
+
+## 2026-12-16 | Direct Easypaisa and administration
+
+- backend/app/transfers.py, migration 20261216_transfers, billing, operations, portal-admin.js, portal.js and portal.css. Configure EASYPAISA_NUMBER privately. New manual plans use ep- IDs and stay separate from automated gateways. Admin can invite, rename, revoke sessions, suspend and restore buyers. Package creation, edit, archive and restore preserve historical terms.
+- Android TransferPanel.kt and BillingPanel.kt submit a bounded screenshot with transaction ID and server terms. The Direct application uses the configured HTTPS origin. Play excludes this channel.
+- Local tests passed in two overlapping groups of 14 and 59 tests. The first run caught timestamp formatting drift on SQLite retries. UTC output corrected. Manual payments require operator verification. No money moved.
+- Northflank runtime environment updated and compared, all other variables preserved. See payment-readiness.md for acceptance. Never make a bank transfer while the hosted integration is unavailable.

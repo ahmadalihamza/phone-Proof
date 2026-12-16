@@ -24,7 +24,9 @@ def owned(db, user, inspection_id, mutable=False):
     # All inspection workflows share billing/finalization's account-first order.
     # An entitlement lookup must never hold the inspection while waiting for its
     # owner, since finalization already holds that owner's row lock.
-    db.scalar(select(User).where(User.id==user.id).with_for_update())
+    suspended = db.scalar(select(User.suspended).where(User.id==user.id).with_for_update())
+    if suspended != 0:
+        raise HTTPException(401, 'Sign in again')
     item = db.scalar(select(Inspection).where(Inspection.id==str(inspection_id)).with_for_update())
     if not item or item.owner_id != user.id:
         raise HTTPException(404, 'Inspection not found')

@@ -121,3 +121,59 @@ internal fun GoogleAccountButton(vm:InspectionViewModel, session:ScreenSession) 
             dismissButton={TextButton(enabled=busy==null,onClick={dismissLink();error=null}) { Text("Cancel") }})
     }
 }
+
+
+@Composable
+internal fun DeleteAccount(vm:InspectionViewModel, session:ScreenSession, email:String, close:()->Unit) {
+    val activity=LocalActivity.current ?: return
+    val api=remember(session) { session.api(activity) }
+    val busy by vm.busy.collectAsState()
+    var password by remember { mutableStateOf("") }
+    var google by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    Text(email,style=MaterialTheme.typography.titleMedium)
+    Text("This ends all sessions and removes your profile and private photos. Signed reports and financial records may remain. Offline inspections stay on your device.")
+    OutlinedTextField(password,{password=it},label={Text("Current password")},singleLine=true,
+        visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
+    OutlinedButton(enabled=busy==null && password.length>=12,onClick={google=false;confirm=true}) { Text("Delete with password") }
+    if(trustedGoogleEndpoint(session.origin,BuildConfig.API_BASE_URL,BuildConfig.DEBUG))
+        TextButton(enabled=busy==null,onClick={google=true;confirm=true}) { Text("Delete with linked Google account") }
+    if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("Permanently delete account?")},
+        text={Text("This cannot be undone. Your Google account is unaffected.")},
+        dismissButton={TextButton(onClick={confirm=false}) { Text("Cancel") }},
+        confirmButton={TextButton(onClick={
+            confirm=false
+            vm.action("Deleting account") {
+                session.requireCurrent(vm)
+                val proof=JSONObject().put("confirm","DELETE")
+                if(google) {
+                    val challenge=withContext(Dispatchers.IO) {
+                        api.publicJsonAt(session.origin,"auth/google/challenge",JSONObject())
+                    }
+                    val option=GetSignInWithGoogleOption.Builder(challenge.getString("client_id"))
+                        .setNonce(challenge.getString("nonce")).build()
+                    val request=GetCredentialRequest.Builder().addCredentialOption(option).build()
+                    val credential=CredentialManager.create(activity).getCredential(activity,request).credential
+                    check(credential is CustomCredential && credential.type==GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+
+                    proof.put("id_token", GoogleIdTokenCredential.createFrom(credential.data).idToken)
+                } else proof.put("password",password)
+                session.requireCurrent(vm)
+                val result=withContext(Dispatchers.IO) { JSONObject(api.call("auth/delete-account","POST",proof)) }
+                if(vm.api.vault.snapshot().generation==session.generation) {
+                    password=""
+                    vm.api.vault.clear()
+                    close()
+                    val removed=withContext(Dispatchers.IO) {
+                        java.io.File(activity.cacheDir,"reports").deleteRecursively()
+                    }
+                    clearGoogleSelection(activity)
+                    vm.notice.value=when {
+                        !removed -> "Account deleted. Clear the app cache in Settings."
+                        result.optString("evidence")=="queued" -> "Account deleted. Photo removal queued."
+                        else -> "Account deleted."
+                    }
+                }
+            }
+        }) { Text("Delete permanently",color=MaterialTheme.colorScheme.error) }})
+}

@@ -31,6 +31,16 @@ def product_website():
     return dashboard_page('product.html')
 
 
+def product_section(name):
+    def render():
+        return dashboard_page('product.html', name)
+    router.add_api_route('/' + name, render, methods=['GET'], include_in_schema=False, name=name)
+
+
+for section in ('support', 'pricing', 'privacy', 'terms', 'download', 'delete-account'):
+    product_section(section)
+
+
 @router.get('/shop',include_in_schema=False)
 def dashboard():
     return dashboard_page('dashboard.html')
@@ -47,9 +57,15 @@ def user_dashboard():
     return dashboard_page('user-dashboard.html')
 
 
-def dashboard_page(template:str):
+def dashboard_page(template:str, section:str | None = None):
     page=(ASSETS/template).read_text(encoding='utf-8').replace(
         '"/portal-assets/',f'"/portal-assets/{PORTAL_ASSET_VERSION}/')
+    if section:
+        start = page.index(f'<section id="{section}">')
+        body = page[start:page.index('</section>', start)+10]
+        title = body.split('<h2>')[1].split('</h2>')[0]
+        page = page[:page.index('<section')] + body.replace('h2>', 'h1>') + page[page.index('<footer'):]
+        page = page.replace('Android phone inspections</title>', title + '</title>')
     return HTMLResponse(page,headers={
         'Cache-Control':'no-store','Content-Security-Policy':CSP,'Referrer-Policy':'no-referrer',
         'X-Content-Type-Options':'nosniff','Cross-Origin-Opener-Policy':'same-origin-allow-popups'})

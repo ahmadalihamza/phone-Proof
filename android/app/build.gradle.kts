@@ -12,6 +12,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "pk.phoneproof.app"
+        buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
         minSdk = 29
         targetSdk = 36
         versionCode = 1
@@ -46,6 +47,7 @@ android {
         }
         release {
             isMinifyEnabled = true
+            buildConfigField("boolean", "PLAY_DISTRIBUTION", "true")
             manifestPlaceholders["cleartextAllowed"] = "false"
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             val store = providers.environmentVariable("PHONEPROOF_KEYSTORE").orNull
@@ -61,6 +63,7 @@ android {
         create("direct") {
             initWith(getByName("release"))
             applicationIdSuffix = ".direct"
+            buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
             matchingFallbacks += listOf("release")
             manifestPlaceholders["appLabel"] = "PhoneProof Direct"
             buildConfigField("boolean", "DIRECT_CREEM_CHECKOUT", "true")

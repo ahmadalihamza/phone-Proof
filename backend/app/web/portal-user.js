@@ -48,7 +48,10 @@ async function overview(root) {
     ));
   } else {
     root.append(panel("Entitlement status",
-      el("p", ent.can_generate_verified_report
+      el("p", ent.source === "monthly_free"
+        ? `${ent.remaining} of ${ent.monthly_limit} free reports left · Resets ${when(ent.resets_at)}`
+        : ent.verification_required ? "Verify your email for monthly free reports."
+        : ent.can_generate_verified_report
         ? `Ready via ${label(ent.source)} (${ent.remaining} remaining).`
         : "No report credits or active subscription. Choose a plan or credit package to issue verified reports."),
       group(link("Plans & credits", "#billing", "button")),
@@ -335,6 +338,24 @@ async function profile(root, user) {
       notice("Email verified.");
     }));
     root.append(verifyBox);
+  }
+  const remove = async proof => {
+    if (!window.confirm("Permanently delete this PhoneProof account and queue private photos for removal? This cannot be undone.")) return;
+    const result = await request("auth/delete-account", {...proof, confirm:"DELETE"});
+    window.alert(result.evidence === "queued" ? "Account deleted. Photo removal queued." : "Account deleted.");
+    location.replace("/");
+  };
+  const danger = panel("Delete account",
+    el("p","Ends all sessions and removes your profile. Signed reports and financial records may remain."),
+    link("What gets deleted?", "/delete-account"),
+    form([field("password","Current password",{type:"password",minLength:12,autocomplete:"current-password"})],"Delete account",remove));
+  root.append(danger);
+  if (cap.google_sign_in_available && (await request("/web/auth/options")).google_enabled) {
+    danger.append(button("Verify with Google for deletion",async () => {
+      const host=el("div");
+      danger.append(host);
+      await window.deletionGoogle(host, remove);
+    }));
   }
   root.append(panel("Notifications",
     table(["Message", "Received", ""], notes.map(n => [

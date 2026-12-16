@@ -123,3 +123,16 @@ def test_invalid_signature_and_validation_errors(client, identity_provider, monk
     assert exchange(client, identity_provider(challenge(client))).status_code == 401
     invalid = exchange(client, 'short-private-value')
     assert invalid.status_code == 422 and 'short-private-value' not in invalid.text
+
+
+def test_google_deletion_needs_fresh_matching_subject(client, identity_provider):
+    token = identity_provider(challenge(client))
+    headers = {'Authorization':'Bearer '+exchange(client, token).json()['access_token']}
+    def erase(proof):
+        return client.post(AUTH+'/delete-account', headers=headers, json={'confirm':'DELETE','id_token':proof})
+    assert erase(token).status_code == 403
+    assert erase(identity_provider(challenge(client), sub='someone-else')).status_code == 403
+    assert erase(identity_provider(challenge(client))).status_code == 200
+    assert client.get(AUTH+'/me',headers=headers).status_code == 401
+    with SessionLocal() as db:
+        assert db.scalar(select(User).where(User.google_subject=='stable-google-subject')) is None

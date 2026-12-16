@@ -49,3 +49,12 @@ Credits/wallets, percentage/fixed discounts, organization billing, staff permiss
 ## Historical data
 
 The migration adds nullable historical purchase snapshots/linkages; it does not guess original terms from current mutable plans. Existing settled records retain legacy entitlement behavior. An old pending purchase confirmed after upgrade receives `REVIEW_REQUIRED` when its original terms cannot be established, rather than silently activating changed terms. Existing subscription usage, signed reports and audit history are preserved. Source and database checkpoints are stored under `output` before local migration.
+
+## Direct manual transfers
+
+1. Configure EASYPAISA_NUMBER only in the server environment. Use the signed Direct package and a buyer account. The destination is returned only after sign-in. No bank account has been configured.
+2. Open Account, Billing & plans. Pick Pro (PKR 1,500, 100 reports) or Pro Plus (PKR 2,000, 150 reports). Both are prepaid 30-day packages. Check the recipient in the wallet before sending.
+3. Submit the numerical transaction ID and a cropped image showing the transfer details. Never submit an OTP, PIN or wallet balance. If the network times out, refresh before retrying. Do not pay twice.
+4. An administrator opens /admin#transfers. Compare the wallet ledger with the ID, amount, sender, recipient and time. A screenshot can be forged. Independently verify the buyer owns the payment before entering the ID. Reject discrepancies with an explanation.
+5. Approval creates a single paid transaction, receipt, notice and subscription in one database transaction. No automatic debit. Rejection removes the reservation for a corrected request. Both decisions clear the encrypted image from the active database. Pending screenshots remain until review. Resolve pending transfers before account deletion. Backups expire independently.
+6. Refresh the APK and verify reports remaining and expiry, then check /admin#subscriptions and /admin#payments. Refunds require actual wallet handling and reconciliation. This workflow cannot move funds or verify them automatically.

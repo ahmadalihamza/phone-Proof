@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from uuid import UUID
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import Field
+from pydantic import Field, EmailStr
 from sqlalchemy import select, func, update
 from .auth import current_user, require_admin
 from .audit import audit
@@ -177,6 +177,7 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
     target=db.scalar(select(User).where(User.id==str(account_id)).with_for_update())
     if not target: raise HTTPException(404,'Account not found')
     if target.role=='system_admin': raise HTTPException(403,'Administrator accounts require operator review')
+    if target.email.endswith('@deleted.invalid'): raise HTTPException(409,'Account erased')
     if target.suspended!=int(data.suspended):
         target.suspended=int(data.suspended);target.session_version+=1
         db.execute(update(RefreshToken).where(RefreshToken.user_id==target.id).values(revoked=1))
@@ -253,3 +254,48 @@ def inspect_support(inspection_id:UUID,user=Depends(require_admin),db=DB):
             'checks':[{'id':r['check_id'],'title':titles.get(r['check_id'],r['check_id']),'status':r['status']} for r in rows],
             'condition_min_coverage':settings.condition_min_coverage,
             'report':report_summary}
+
+
+class Invite(Profile):
+    email: EmailStr
+
+
+@router.post('/admin/users/invite',status_code=201)
+def invite(data:Invite,admin=Depends(require_admin),db=DB):
+    import secrets
+    from .account_recovery import mail_available, enqueue_action
+    from .auth import hasher
+    from sqlalchemy.exc import IntegrityError
+    if not mail_available():
+        raise HTTPException(503,'Configure email before invitations')
+    email=str(data.email).lower()
+    if db.scalar(select(User.id).where(User.email==email)):
+        raise HTTPException(409,'Already registered')
+    account=User(email=email,display_name=data.display_name.strip() or None,
+                 password_hash=hasher.hash(secrets.token_urlsafe(48)))
+    db.add(account)
+    try:
+        db.flush()
+    except IntegrityError:
+        raise HTTPException(409,'Already registered') from None
+    enqueue_action(db,account,'PASSWORD_RESET')
+    audit(db,admin.id,'BUYER_INVITED',data={'target':account.id})
+    return {'id':account.id}
+
+
+class Manage(Profile):
+    revoke:bool=False
+
+
+@router.post('/admin/users/{account_id}/manage')
+def manage(account_id:UUID,data:Manage,admin=Depends(require_admin),db=DB):
+    target=db.scalar(select(User).where(User.id==str(account_id)).with_for_update())
+    if not target or target.role=='system_admin' or target.email.endswith('@deleted.invalid'):
+        raise HTTPException(403,'Account cannot be edited')
+    if data.revoke:
+        target.session_version+=1
+        db.execute(update(RefreshToken).where(RefreshToken.user_id==target.id).values(revoked=1))
+    else:
+        target.display_name=data.display_name.strip() or None
+    audit(db,admin.id,'ACCOUNT_SESSIONS_REVOKED' if data.revoke else 'ACCOUNT_RENAMED',data={'target':target.id})
+    return {'id':target.id}

@@ -1,5 +1,7 @@
 package pk.phoneproof.app.ui
 
+import pk.phoneproof.app.BuildConfig
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +26,7 @@ import java.util.UUID
 
 @Composable
 internal fun PlatformAccount(vm: InspectionViewModel, session: ScreenSession, section: String) {
+    if (BuildConfig.PLAY_DISTRIBUTION && section == "credits") return
     val context = LocalContext.current
     val api = remember(session) { session.api(context) }
     val scope = rememberCoroutineScope()

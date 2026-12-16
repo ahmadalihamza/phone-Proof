@@ -96,14 +96,15 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
             }
         } else {
             QuietCard {
-                DetailRow("Billing & plans","Report access and payment history",busy==null) { sheet="billing" }
-                DetailRow("Report credits",enabled=busy==null) { sheet="credits" }
+                DetailRow(if(BuildConfig.PLAY_DISTRIBUTION) "Report access" else "Billing & plans","Cloud reports and usage",busy==null) { sheet="billing" }
+                if(BuildConfig.DEBUG) DetailRow("Report credits",enabled=busy==null) { sheet="credits" }
                 HorizontalDivider()
                 DetailRow("Email verification","Manage account verification",busy==null) { sheet="security" }
             }
             QuietCard {
                 DetailRow("Notifications",enabled=busy==null) { sheet="notifications" }
                 DetailRow("Profile",enabled=busy==null) { sheet="profile" }
+                DetailRow("Delete account",enabled=busy==null) { sheet="delete" }
                 DetailRow("Support",enabled=busy==null) { sheet="support" }
             }
             TextButton(enabled=busy==null,onClick={vm.action("Signing out") {
@@ -124,7 +125,8 @@ private fun AccountContent(vm:InspectionViewModel,session:ScreenSession) {
         }
     }
     when(sheet) {
-        "billing" -> DetailSheet("Billing & plans",{sheet=null}) { BillingPanel(vm) }
+        "delete" -> DetailSheet("Delete account",{sheet=null}) { DeleteAccount(vm,session,accountEmail.orEmpty()) { sheet=null } }
+        "billing" -> DetailSheet(if(BuildConfig.PLAY_DISTRIBUTION) "Report access" else "Billing & plans",{sheet=null}) { BillingPanel(vm) }
         "credits" -> DetailSheet("Report credits",{sheet=null}) { PlatformAccount(vm,session,"credits") }
         "notifications" -> DetailSheet("Notifications",{sheet=null}) { PlatformAccount(vm,session,"notifications") }
         "profile" -> DetailSheet("Profile",{sheet=null}) { PlatformAccount(vm,session,"profile") }

@@ -27,7 +27,7 @@ internal fun apiErrorMessage(status:Int,payload:String):String {
         reason.contains("authenticator",ignoreCase=true) -> "Enter a fresh authenticator code."
         status==409&&reason.contains("account",ignoreCase=true) -> "Couldn't create this account. Try signing in or password recovery."
         status==401 -> "Sign in again to continue."
-        status==402 -> "Choose a plan to create your report."
+        status==402 -> "Cloud report limit reached. Your inspection is saved."
         status==403 -> "This action isn't available for this account."
         status==404 -> "This item isn't available for this account."
         status==413 -> "This photo is too large. Try a smaller capture."

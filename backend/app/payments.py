@@ -40,7 +40,7 @@ def create_checkout(db, user, data, renewal_of=None):
             result['checkout_url'] = checkout_url
         return result
     plan = db.get(Plan, data.plan_id)
-    if not plan or not plan.active:
+    if not plan or not plan.active or plan.id.startswith('ep-'):
         raise HTTPException(422, 'Plan unavailable')
     price, limit, days = (terms[1], terms[2], 30) if terms else (PRICE, 1, 0)
     if creem_provider and (plan.price,plan.currency,plan.report_limit,plan.period_days)!=(price,CURRENCY,limit,days):

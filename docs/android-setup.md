@@ -38,3 +38,14 @@ adb shell am instrument --user 0 -w -e notClass pk.phoneproof.app.AuthBackendAcc
 ```
 
 Unlock and authorize the phone before instrumentation. The hardware probes make bounded observations. From the repository root, run `python tools/verify_android_backend.py` to exercise real registration, sign-in, restart and sync using a temporary migrated backend. Use `python tools/verify_android_artifacts.py --apk APK_PATH` with `ANDROID_HOME` set to verify signature, optional features and 16 KiB packaging.
+
+## Windows staging signing
+
+Use separate PowerShell child processes. Run from the repository root with the Windows account used for provisioning.
+
+```powershell
+powershell.exe -NoProfile -File tools/build-staging.ps1 direct
+powershell.exe -NoProfile -File tools/build-staging.ps1 upload
+```
+
+The first builds pk.phoneproof.app.direct. The second signs the pk.phoneproof.app bundle with the upload key. Never ship the staging endpoint or use the Direct APK in Play. Signing material is outside Git in %LOCALAPPDATA%/PhoneProof/private/signing. Export both keystores and their matching credentials to an encrypted offline vault before distribution, and test recovery on another machine. DPAPI files alone are tied to this Windows profile. Preserve the original Direct key for updates.

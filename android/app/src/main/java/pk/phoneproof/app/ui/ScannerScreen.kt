@@ -1,5 +1,7 @@
 package pk.phoneproof.app.ui
 
+import pk.phoneproof.app.BuildConfig
+
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -243,7 +245,7 @@ private fun ScannerContent(vm:InspectionViewModel,activity:Activity,session:Scre
                 QuietCard {
                     DetailRow("Review photos",if(cosmeticSaved)"Review saved" else "${reviewed.size} of 12 reviewed",busy==null) { loadReview() }
                     HorizontalDivider()
-                    DetailRow("IMEI & PTA","Optional identity evidence",busy==null) { identityOpen=true }
+                    if(!BuildConfig.PLAY_DISTRIBUTION) DetailRow("IMEI & PTA","Optional identity evidence",busy==null) { identityOpen=true }
                 }
                 TextButton(enabled=busy==null,onClick={pairingOpen=true}) { Text("Pair another inspection") }
             }
@@ -304,7 +306,7 @@ private fun ScannerContent(vm:InspectionViewModel,activity:Activity,session:Scre
             Text("Manual review. Automatic defect detection is unavailable.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if(identityOpen&&current!=null)DetailSheet("IMEI & PTA",{identityOpen=false}) {
+    if(!BuildConfig.PLAY_DISTRIBUTION&&identityOpen&&current!=null)DetailSheet("IMEI & PTA",{identityOpen=false}) {
         OutlinedTextField(imei,{imei=it.filter { c -> c in '0'..'9' }.take(15)},label={Text("IMEI")},supportingText={Text("15 digits")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.fillMaxWidth())
         TextButton(enabled=busy==null,onClick={identityOpen=false;openCamera("imei")}) { Text("Read IMEI with camera") }
         Text("Check every digit before saving. Only a masked suffix and keyed hash are retained.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)

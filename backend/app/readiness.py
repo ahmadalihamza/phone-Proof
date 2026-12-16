@@ -56,7 +56,7 @@ def check_storage():
         key='healthcheck/'+secrets.token_hex(16)
         stored=False
         try:
-            client.put_object(Bucket=settings.s3_bucket,Key=key,Body=marker,ContentType='text/plain',ServerSideEncryption='AES256')
+            created=client.put_object(Bucket=settings.s3_bucket,Key=key,Body=marker,ContentType='text/plain',ServerSideEncryption='AES256')
             stored=True
             result=client.get_object(Bucket=settings.s3_bucket,Key=key)
             body=result['Body']
@@ -68,7 +68,10 @@ def check_storage():
         finally:
             try:
                 if stored:
-                    client.delete_object(Bucket=settings.s3_bucket,Key=key)
+                    # Delete the exact probe version on versioned stores such as B2.
+                    version=(created or {}).get('VersionId')
+                    client.delete_object(Bucket=settings.s3_bucket,Key=key,
+                                         **({'VersionId':version} if version else {}))
             finally:
                 client.close()
     elif settings.hosted:

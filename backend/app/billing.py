@@ -1,5 +1,6 @@
 """Commercial state is server-owned and never changes diagnostic evidence."""
 from datetime import timedelta
+import hmac
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -60,6 +61,21 @@ class Transaction(Base):
     plan_snapshot:Mapped[dict|None]=mapped_column(JSON,nullable=True)
     fulfillment_status:Mapped[str]=mapped_column(String(30),default='PENDING',server_default='LEGACY')
     __table_args__=(UniqueConstraint('user_id','idempotency_key'),)
+
+
+class MonthlyClaim(Base):
+    __tablename__ = 'monthly_claims'
+    identity: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slot: Mapped[int] = mapped_column(Integer, primary_key=True)
+    expires_at: Mapped[object] = mapped_column(DateTime(timezone=True), index=True)
+
+
+def monthly_identity(email, now):
+    local, domain = email.lower().split('@')
+    if domain in ('googlemail.com', 'gmail.com'):
+        local, domain = local.split('+')[0].replace('.', ''), 'gmail.com'
+    key = f'monthly:{now:%Y-%m}:{local}@{domain}'
+    return hmac.digest(settings.jwt_secret.encode(), key.encode(), 'sha256').hex()
 
 
 class Usage(Base):
@@ -162,6 +178,10 @@ class Redemption(Base):
 
 
 def seed_plans(db):
+    if settings.easypaisa_number:
+        for key,name,price,limit in [('ep-pro','Pro',1500,100),('ep-plus','Pro Plus',2000,150)]:
+            if not db.get(Plan,key):
+                db.add(Plan(id=key,name=name,price=price,report_limit=limit,period_days=30))
     from .creem import LIVE_SUBSCRIPTIONS, TEST_SUBSCRIPTIONS, subscription_configured
     if settings.hosted_sandbox:
         for plan_id,(name,price,limit,_) in TEST_SUBSCRIPTIONS.items():
@@ -214,7 +234,20 @@ def entitlement(db,user,inspection=None):
     trial_used=db.scalar(select(func.count()).select_from(Usage).where(Usage.user_id==user.id,Usage.source=='trial'))
     expires=as_utc(user.created_at)+timedelta(days=settings.trial_duration_days)
     remaining=max(0,settings.trial_report_limit-trial_used) if settings.trial_enabled and utcnow()<expires else 0
-    return {'can_generate_verified_report':remaining>0,'source':'trial' if remaining else 'payment_required','remaining':remaining,'trial_expires_at':expires.isoformat(),
+    # Hosted free access uses one verified monthly pool. A new registration
+    # cannot mint an extra unverified trial ahead of that pool.
+    if settings.hosted and settings.monthly_free_reports and (user.email_verified_at or settings.smtp_host and settings.smtp_from):
+        remaining = 0
+    if not remaining and settings.monthly_free_reports and user.email_verified_at:
+        now = utcnow()
+        reset = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(day=1)
+        identity = monthly_identity(user.email, now)
+        used = db.scalar(select(func.count()).select_from(MonthlyClaim).where(MonthlyClaim.identity == identity))
+        limit = settings.monthly_free_reports
+        return {'can_generate_verified_report': used < limit, 'source': 'monthly_free',
+                'remaining': max(0, limit-used), 'monthly_limit': limit, 'resets_at': reset.isoformat()}
+    return {'verification_required':bool(not remaining and settings.monthly_free_reports and not user.email_verified_at),
+            'can_generate_verified_report':remaining>0,'source':'trial' if remaining else 'payment_required','remaining':remaining,'trial_expires_at':expires.isoformat(),
             'trial_state':'TRIAL_ACTIVE' if remaining else ('TRIAL_EXPIRED' if utcnow()>=expires else 'TRIAL_EXHAUSTED')}
 
 
@@ -231,7 +264,19 @@ def consume_report_entitlement(db,user,inspection):
     db.add(Usage(inspection_id=inspection.id,user_id=user.id,source=e['source'],subscription_id=e.get('subscription_id'),transaction_id=e.get('transaction_id')))
     if e.get('redemption_id'):
         db.get(Redemption,e['redemption_id']).inspection_id=inspection.id
-    inspection.commercial_status='TRIAL' if e['source']=='trial' else 'PAID'
+    if e['source'] == 'monthly_free':
+        from datetime import datetime
+        from sqlalchemy.exc import IntegrityError
+        reset = datetime.fromisoformat(e['resets_at'])
+        identity = monthly_identity(user.email, reset - timedelta(days=1))
+        try:
+            with db.begin_nested():
+                db.add(MonthlyClaim(identity=identity, slot=e['monthly_limit']-e['remaining'], expires_at=reset))
+        except IntegrityError:
+            raise HTTPException(409, 'Report allowance changed. Refresh and retry.') from None
+        inspection.commercial_status = 'FREE'
+    else:
+        inspection.commercial_status='TRIAL' if e['source']=='trial' else 'PAID'
     audit(db,user.id,'REPORT_ENTITLEMENT_CONSUMED',inspection.id,{'source':e['source']})
 
 
@@ -263,7 +308,7 @@ def plans(db=Depends(get_db, scope='function')):
         notice = 'No payment provider configured'
     return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days}
             | ({'provider':SUBSCRIPTION_PROVIDERS[p.id],'checkout_available':subscription_configured(p.id)} if p.id in SUBSCRIPTION_PROVIDERS else {})
-            for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.in_(select(CreditOffer.plan_id))).order_by(Plan.price,Plan.id))
+            for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.like('ep-%'),~Plan.id.in_(select(CreditOffer.plan_id))).order_by(Plan.price,Plan.id))
             if p.id not in LIVE_SUBSCRIPTIONS or subscription_configured(p.id)],
             'providers':providers,
             'safepay_environment':settings.safepay_environment if safepay_configured() else None,
@@ -514,6 +559,7 @@ def redeem(data:PromoInput,user=Depends(current_user),db=Depends(get_db, scope='
 
 
 class PlanInput(Strict):
+    create_only:bool=False
     id:str=Field(pattern=r'^[a-z0-9_-]{2,50}$')
     name:str=Field(min_length=2,max_length=100)
     price:Decimal=Field(ge=0,max_digits=12,decimal_places=2)
@@ -525,12 +571,16 @@ class PlanInput(Strict):
 @router.post('/admin/plans')
 def configure_plan(data:PlanInput,user=Depends(require_admin),db=Depends(get_db, scope='function')):
     from .shop_models import CreditOffer
+    if data.id.startswith('ep-') and (data.price<=0 or data.period_days<1):
+        raise HTTPException(422,'Enter a positive PKR price and duration')
     if db.get(CreditOffer,data.id):
         raise HTTPException(409,'Create a new package version to change credit terms')
-    p=db.get(Plan,data.id)
+    p=db.scalar(select(Plan).where(Plan.id==data.id).with_for_update())
+    if p and data.create_only:
+        raise HTTPException(409,'Plan ID already exists')
     if not p:
-        p=Plan(**data.model_dump());db.add(p)
+        p=Plan(**data.model_dump(exclude={'create_only'}));db.add(p)
     else:
-        for k,v in data.model_dump().items():setattr(p,k,v)
+        for k,v in data.model_dump(exclude={'create_only'}).items():setattr(p,k,v)
     audit(db,user.id,'PLAN_CONFIGURED',data={'plan_id':p.id})
     return {'id':p.id}

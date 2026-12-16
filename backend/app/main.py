@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy import text
 from .config import settings
 from .db import begin_write, engine, SessionLocal
-from . import shops, credits, operations, portals
+from . import transfers, erasure, shops, credits, operations, portals
 from . import auth, google_auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
 from .readiness import dependency_status, ReadinessDatabase
 
@@ -46,9 +46,27 @@ async def lifespan(app):
         max_connections=settings.redis_max_connections) if settings.redis_url else None
     app.state.rate_redis=client
     app.state.readiness_database=database_probe
+    async def maintenance():
+        while True:
+            try:
+                await asyncio.to_thread(erasure.cleanup)
+            except Exception:
+                logging.error('Evidence maintenance failed. Retrying.')
+            try:
+                if settings.smtp_host and settings.smtp_from:
+                    from .mail_delivery import deliver_batch
+                    await asyncio.to_thread(deliver_batch)
+            except Exception:
+                logging.error('Account maintenance failed. Retrying.')
+            await asyncio.sleep(30)
+
+    task = asyncio.create_task(maintenance()) if settings.hosted else None
     try:
         yield
     finally:
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         app.state.rate_redis=None
         app.state.readiness_database=None
         try:
@@ -61,7 +79,7 @@ async def lifespan(app):
 app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if not settings.hosted else None)
 if settings.hosted:
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(',') if host.strip()])
-for router in (auth.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
+for router in (auth.router,transfers.router,erasure.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
     app.include_router(router,prefix='/api/v1')
 app.include_router(reports.public_router)
 app.include_router(admin.router)
@@ -71,7 +89,7 @@ app.include_router(portals.router)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, error: RequestValidationError):
-    if request.url.path.startswith(('/api/v1/auth/','/web/auth/')):
+    if request.url.path.startswith(('/api/v1/auth/','/web/auth/','/api/v1/transfers')):
         # Validation errors can contain submitted passwords, codes and Google ID tokens.
         fields = [{key: item[key] for key in ('loc', 'msg', 'type')} for item in error.errors()]
         return JSONResponse({'detail': fields}, status_code=422)

@@ -26,10 +26,13 @@ function loadGoogle() {
   });
   return googleLibrary;
 }
-async function googleButton(host, turn) {
+window.deletionGoogle = (host, remove) => googleButton(host, generation, remove);
+async function googleButton(host, turn, remove) {
   const [challenge]=await Promise.all([request("auth/google/challenge",{}),loadGoogle()]);
   if(turn!==generation || !host.isConnected)return;
   const receive=handle(async ({credential})=>{
+    if(turn!==generation || !host.isConnected)return;
+    if(remove) return remove({id_token:credential});
     const authPortal=userPortal?"user":"shop";
     try {await request("/web/auth/"+authPortal+"/google",{id_token:credential});await start();}
     catch(error) {
@@ -82,7 +85,13 @@ async function render() {
     const a=link(v,"#"+k);if(k===page)a.setAttribute("aria-current","page");return a;
   });
   if(!admin)navItems.push(link(userPortal?"Shopkeeper portal →":"User activity portal →",userPortal?"/shop":"/user"));
-  nav.replaceChildren(...navItems);
+  if(admin) {
+    const groups={overview:"Workspace",shops:"Operations",subscriptions:"Commerce",audit:"Administration"};
+    nav.replaceChildren(...navItems.flatMap(a=>{
+      const section=groups[a.hash.slice(1)];
+      return section?[el("span",section,"nav-section"),a]:[a];
+    }));
+  } else nav.replaceChildren(...navItems);
   const root=byId("content"), view=el("div");
   title(all[page]);byId("context").textContent=admin?"Platform administration":userPortal?"Personal account":(shop?.name || "Shop workspace");
   byId("actions").replaceChildren();

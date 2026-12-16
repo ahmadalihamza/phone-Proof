@@ -652,3 +652,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
     grid-row: 2;
   }
 }
+
+.admin-dashboard .nav-section{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:#aabfd2;padding:14px 12px 4px}
+.admin-dashboard nav a{padding-block:8px}
+.admin-dashboard aside{overflow-y:auto}
+.admin-dashboard .proof{display:block;width:100%;max-height:52vh;object-fit:contain;background:#edf1f5;border-radius:12px;margin:12px auto}
+.admin-dashboard dialog{max-height:92dvh;overflow:auto}
+@media(max-width:850px){.admin-dashboard .nav-section{display:none}}

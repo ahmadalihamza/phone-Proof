@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     s3_access_key: str = ''
     s3_secret_key: str = ''
     model_manifest: str = ''
+    monthly_free_reports: int = Field(default=3, ge=0, le=100)
     trial_enabled: bool = True
     google_browser_origins: str = ''
     condition_min_coverage: int = Field(default=70,ge=0,le=100)
@@ -33,6 +34,7 @@ class Settings(BaseSettings):
     require_cosmetic: bool = True
     allowed_hosts: str = 'localhost,127.0.0.1,testserver,10.0.2.2'
     mfa_encryption_key: str = ''
+    easypaisa_number: str = Field(default='', pattern=r'^$|^03[0-9]{9}$')
     smtp_host: str = ''
     smtp_port: int = 587
     smtp_username: str = ''
