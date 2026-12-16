@@ -18,6 +18,22 @@ def test_review(client,user,monkeypatch):
     with SessionLocal.begin() as db:
         seed_plans(db)
         db.scalar(select(User).where(User.email=='review@example.com')).role='system_admin'
+    # A paid manual term can replace only a known Creem sandbox subscription.
+    from app.billing import Plan
+    from app.db import utcnow
+    from datetime import timedelta
+    with SessionLocal.begin() as db:
+        owner=db.scalar(select(User).where(User.email=='inspector@example.com'))
+        demo=Plan(id='creem-pro-30d-v1',name='Demo',price=5,currency='USD',report_limit=100)
+        db.add(demo)
+        db.flush()
+        tx=Transaction(user_id=owner.id,plan_id=demo.id,provider='creem',status='PAID',
+                       amount=5,currency='USD',kind='SUBSCRIPTION_PURCHASE',idempotency_key='demo-test')
+        db.add(tx)
+        db.flush()
+        db.add(Subscription(user_id=owner.id,plan_id=demo.id,transaction_id=tx.id,
+                            report_limit=100,current_period_end=utcnow()+timedelta(days=30)))
+    assert not client.get(api+'transfers',headers=user).json()['active']
     plan=client.get(api+'transfers',headers=user).json()['plans'][0]
     img=io.BytesIO()
     Image.new('RGB',(300,400)).save(img,'PNG')
@@ -47,8 +63,9 @@ def test_review(client,user,monkeypatch):
     assert client.post(base+second['id']+'/review',headers=admin,json={'action':'REJECTED','reason':'Deposit missing'}).status_code==200
     assert submit(other,'56789123').status_code==200
     with SessionLocal() as db:
-        assert db.scalars(select(Transaction)).one().status=='PAID'
-        assert db.scalars(select(Subscription)).one().report_limit==100
+        assert db.scalars(select(Transaction).where(Transaction.provider=='easypaisa_manual')).one().status=='PAID'
+        assert db.scalars(select(Subscription).where(Subscription.status=='ACTIVE')).one().report_limit==100
+        assert db.scalars(select(Subscription).where(Subscription.status=='CANCELLED')).one().plan_id=='creem-pro-30d-v1'
         assert db.scalars(select(PaymentReceipt)).one().document['development'] is False
 
 

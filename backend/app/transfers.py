@@ -17,6 +17,7 @@ from .audit import audit
 from .auth import as_utc, current_user, require_admin
 from .billing import Plan, Transaction, subscription
 from .config import settings
+from .creem import TEST_SUBSCRIPTIONS
 from .db import Base, get_db, utcnow
 from .inspections import Strict
 from .mfa import encryption_key
@@ -58,12 +59,19 @@ def row(t):
                 name=t.terms['name'], price=t.terms['price'], has_proof=t.status=="PENDING")
 
 
+def is_test_term(db, sub):
+    if not sub or sub.plan_id not in TEST_SUBSCRIPTIONS or not sub.transaction_id:
+        return False
+    payment = db.get(Transaction, sub.transaction_id)
+    return bool(payment and payment.provider == 'creem' and payment.user_id == sub.user_id)
+
+
 @router.get('/transfers')
 def catalog(user=Depends(current_user), db=DB):
     sub = subscription(db,user)
     last = db.scalar(select(Transfer).where(Transfer.user_id==user.id).order_by(Transfer.created_at.desc()))
     plans = db.scalars(select(Plan).where(Plan.id.like('ep-%'),Plan.active.is_(True)).order_by(Plan.price))
-    return dict(recipient=settings.easypaisa_number, active=bool(sub), expires=sub.current_period_end if sub else None,
+    return dict(recipient=settings.easypaisa_number, active=bool(sub) and not is_test_term(db, sub), expires=sub.current_period_end if sub else None,
                 latest=row(last) if last else None, plans=[offer(p) for p in plans] if settings.easypaisa_number else [])
 
 
@@ -109,7 +117,8 @@ def submit(proof:UploadFile, plan_id:str=Form(max_length=50), terms:str=Form(max
     p=db.scalar(select(Plan).where(Plan.id==plan_id).with_for_update())
     if not p or not p.active or not p.id.startswith('ep-') or offer(p)['terms']!=terms:
         raise HTTPException(409,'Plan changed. Refresh or contact support before paying.')
-    if subscription(db,user):
+    current=subscription(db,user)
+    if current and not is_test_term(db,current):
         raise HTTPException(409,'Subscription already active')
     item=Transfer(id=uid(),user_id=user.id,pending_owner=user.id,reference=reference,reserved=ref,terms=offer(p))
     nonce=secrets.token_bytes(12)
@@ -172,8 +181,14 @@ def review(key:UUID,data:Decision,admin=Depends(require_admin),db=DB):
     if data.action=='APPROVED':
         if not data.received or data.reference!=t.reference:
             raise HTTPException(422,'Confirm the actual deposit and match its ID')
-        if user.suspended or subscription(db,user) or not t.proof:
+        current=subscription(db,user)
+        if user.suspended or (current and not is_test_term(db,current)) or not t.proof:
             raise HTTPException(409,'Resolve account or subscription conflict first')
+        if current:
+            current.status='CANCELLED'
+            current.current_period_end=utcnow()
+            db.flush()
+            audit(db,admin.id,'SANDBOX_TERM_REPLACED',data={'target':current.id})
         tx=Transaction(user_id=owner,idempotency_key='ep-'+t.id,kind='SUBSCRIPTION_PURCHASE',
                        provider='easypaisa_manual',provider_reference='ep-'+t.reserved,
                        plan_id=t.terms['id'],amount=Decimal(t.terms['price']),currency='PKR',status='PAID',
