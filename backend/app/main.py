@@ -11,7 +11,6 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy import text
@@ -89,16 +88,27 @@ app.include_router(portals.router)
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, error: RequestValidationError):
-    if request.url.path.startswith(('/api/v1/auth/','/web/auth/','/api/v1/transfers')):
-        # Validation errors can contain submitted passwords, codes and Google ID tokens.
-        fields = [{key: item[key] for key in ('loc', 'msg', 'type')} for item in error.errors()]
-        return JSONResponse({'detail': fields}, status_code=422)
-    return await request_validation_exception_handler(request, error)
+    # A missing field can include the entire submitted object in "input",
+    # including pairing grants, payment evidence and private measurements.
+    fields = [{key: item[key] for key in ('loc', 'msg', 'type')} for item in error.errors()]
+    return JSONResponse({'detail': fields}, status_code=422)
 
 
 @app.middleware('http')
 async def guard(request:Request,call_next):
     request_id=str(uuid.uuid4());started=time.monotonic()
+    response=await guarded_response(request,call_next)
+    response.headers['X-Request-ID']=request_id
+    response.headers['X-Content-Type-Options']='nosniff'
+    if request.url.path in PROBE_PATHS:
+        response.headers['Cache-Control']='no-store'
+    elif request.url.path.startswith(('/api/', '/web/', '/r/')) or response.status_code >= 400:
+        response.headers.setdefault('Cache-Control','private, no-store')
+    logger.info(json.dumps({'request_id':request_id,'method':request.method,'status':response.status_code,'duration_ms':round((time.monotonic()-started)*1000)}))
+    return response
+
+
+async def guarded_response(request:Request,call_next):
     if request.method not in {'GET','HEAD','OPTIONS'} and (request.url.path.startswith('/web/auth/') or 'pp_web' in request.cookies):
         origin=request.headers.get('origin','')
         if origin!=portals.dashboard_origin(request) or request.headers.get('x-phoneproof-request')!='dashboard':
@@ -127,14 +137,7 @@ async def guard(request:Request,call_next):
     else:
         count=local_rate_count(bucket,now)
     if count>limit:return JSONResponse({'detail':'Too many requests'},status_code=429,headers={'Retry-After':'60'})
-    response=await call_next(request)
-    response.headers['X-Request-ID']=request_id
-    response.headers['X-Content-Type-Options']='nosniff'
-    if request.url.path in PROBE_PATHS:
-        response.headers['Cache-Control']='no-store'
-    # No request bodies, query strings, tokens, identifiers or diagnostic evidence are logged.
-    logger.info(json.dumps({'request_id':request_id,'method':request.method,'status':response.status_code,'duration_ms':round((time.monotonic()-started)*1000)}))
-    return response
+    return await call_next(request)
 
 
 def local_rate_count(bucket,now):

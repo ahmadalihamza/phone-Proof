@@ -180,6 +180,9 @@ def test_complete_server_journey_pdf_signature_immutability_and_revocation(clien
         account=db.scalar(select(User).where(User.email=='inspector@example.com'));account.role='system_admin';db.commit()
     assert client.post(API+'/admin/reports/'+report_id+'/revoke',headers=user,json={'reason':'Test fixture revocation'}).status_code==200
     assert client.get(API+'/verify/'+token).json()['status']=='REVOKED'
+    history=client.get(API+'/reports?limit=1',headers=user).json()
+    assert history[0]['id']==report_id and history[0]['status']=='REVOKED'
+    assert client.get(API+'/reports?limit=1&offset=1',headers=user).json()==[]
 
 def test_development_payment_entitlements_and_cancellation(client,user):
     id,_=create(client,user)

@@ -62,6 +62,7 @@ def test_private_evidence_is_signed_but_not_public(client,user):
     id,p=create(client,user)
     rows=results_for(client,user,id,p)
     rows[0]['evidence']={'inspector_note':'PRIVATE_MARKER_NEVER_PUBLIC'}
+    rows[0]['app_version']='PRIVATE_BUILD_MARKER'
     batch(client,user,id,rows);cosmetic(client,user,id)
     response=client.post(f'{API}/inspections/{id}/finalize',headers=user)
     assert response.status_code==200,response.text
@@ -69,7 +70,41 @@ def test_private_evidence_is_signed_but_not_public(client,user):
     assert 'PRIVATE_MARKER_NEVER_PUBLIC' in json.dumps(report)
     public=client.get(API+'/verify/'+report['public_token'])
     assert 'PRIVATE_MARKER_NEVER_PUBLIC' not in public.text
+    assert 'PRIVATE_BUILD_MARKER' not in public.text
+    assert 'PRIVATE_BUILD_MARKER' in json.dumps(report)
+    assert public.headers['cache-control'] == 'private, no-store'
     assert public.json()['payload_is_privacy_projection']
+
+
+def test_private_validation_and_early_denial_headers(client,user):
+    response=client.post(API+'/pairing/join',headers=user,json={'token':'PRIVATE_PAIRING_VALUE'})
+    assert response.status_code==422
+    assert 'PRIVATE_PAIRING_VALUE' not in response.text
+    assert response.headers['cache-control']=='private, no-store'
+    assert response.json()['detail'][0]['loc']
+    denied=client.post('/web/auth/login',json={})
+    assert denied.status_code==403
+    assert denied.headers['x-request-id']
+    assert denied.headers['x-content-type-options']=='nosniff'
+    assert denied.headers['cache-control']=='private, no-store'
+    assert client.get(API+'/inspections',headers=user).headers['cache-control']=='private, no-store'
+
+
+def test_history_pagination_and_tenant_boundaries(client,user):
+    ids = [create(client,user)[0] for _ in range(2)]
+    with SessionLocal() as db:
+        now = utcnow()
+        for iid in ids:
+            db.get(Inspection, iid).created_at = now
+        db.commit()
+    for page, expected in enumerate(sorted(ids, reverse=True)):
+        rows=client.get(f'{API}/inspections?limit=1&offset={page}',headers=user).json()
+        assert [r['id'] for r in rows] == [expected]
+    for path, cap in [('inspections',200),('reports',100)]:
+        for params in ('offset=-1', 'limit=0', f'limit={cap+1}'):
+            assert client.get(f'{API}/{path}?{params}',headers=user).status_code == 422
+        assert client.get(f'{API}/{path}?offset=2',headers=user).json() == []
+        assert client.get(f'{API}/{path}?offset=1').status_code == 401
 
 
 def test_trial_is_account_bound_atomic_and_never_negative(client,user):

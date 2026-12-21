@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timedelta
 from uuid import UUID
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 from sqlalchemy import select
 from .db import get_db, utcnow
@@ -130,8 +130,12 @@ def create(data:CreateInspection,user=Depends(current_user),db=Depends(get_db, s
 
 
 @router.get('/inspections')
-def inspections(user=Depends(current_user),db=Depends(get_db, scope='function')):
-    return [{'id':i.id,'status':i.status,'device_profile':i.device_profile,'created_at':i.created_at} for i in db.scalars(select(Inspection).where(Inspection.owner_id==user.id).order_by(Inspection.created_at.desc()).limit(200))]
+def inspections(user=Depends(current_user),db=Depends(get_db, scope='function'),
+                limit:int=Query(200,ge=1,le=200),offset:int=Query(0,ge=0,le=2147483647)):
+    page = (select(Inspection.id, Inspection.status, Inspection.device_profile, Inspection.created_at)
+            .where(Inspection.owner_id == user.id)
+            .order_by(Inspection.created_at.desc(), Inspection.id.desc()).offset(offset).limit(limit))
+    return [dict(row) for row in db.execute(page).mappings()]
 
 
 @router.get('/inspections/{inspection_id}')
@@ -167,13 +171,22 @@ def required(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, sc
 def record(inspection_id:UUID,data:Batch,user=Depends(current_user),db=Depends(get_db, scope='function')):
     i=owned(db,user,inspection_id)
     defs={d['id']:d for d in i.definitions}
+    # Fetch only the idempotency data once, including collisions with other
+    # inspections. Track new keys too, so conflicts within one batch roll back.
+    keys = {str(r.id) for r in data.results}
+    known = {
+        key: (owner, digest)
+        for key, owner, digest in db.execute(
+            select(Result.id, Result.inspection_id, Result.payload_hash).where(Result.id.in_(keys))
+        )
+    }
     accepted=[]
     for r in data.results:
         payload=r.model_dump(mode='json',exclude={'id'})
         ph=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        old=db.get(Result,str(r.id))
-        if old:
-            if old.inspection_id!=i.id or old.payload_hash!=ph:
+        old=known.get(str(r.id))
+        if old is not None:
+            if old != (i.id, ph):
                 raise HTTPException(409,'Result idempotency key reused for different content')
             # A lost acknowledgement must remain recoverable after finalization.
             # This path returns the already committed identity without writing it.
@@ -194,7 +207,7 @@ def record(inspection_id:UUID,data:Batch,user=Depends(current_user),db=Depends(g
         if r.status not in ('PASS','FAIL') and not r.message:
             raise HTTPException(422,'Unperformed/inconclusive results require a reason')
         db.add(Result(id=str(r.id),inspection_id=i.id,check_id=r.check_id,payload=payload,payload_hash=ph))
-        db.flush()
+        known[str(r.id)] = (i.id, ph)
         audit(db,user.id,'DIAGNOSTIC_RESULT_RECORDED',i.id,{'check_id':r.check_id,'status':r.status,'result_id':str(r.id)})
         accepted.append(str(r.id))
     return {'accepted_ids':accepted}

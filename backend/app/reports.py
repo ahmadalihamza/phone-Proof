@@ -8,7 +8,7 @@ import secrets
 import copy
 from pathlib import Path
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, HTMLResponse
 from sqlalchemy import select
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -70,8 +70,11 @@ def report_info(report,revoked=False):
 
 
 def report_state(db, report):
-    info=report_info(report,bool(db.get(Revocation,report.id)))
-    next_version=db.get(ReportSupersession,report.id)
+    return projected_state(report, db.get(Revocation,report.id), db.get(ReportSupersession,report.id))
+
+
+def projected_state(report, revocation, next_version):
+    info=report_info(report,bool(revocation))
     if next_version and info['status']=='VALID':
         info['status']='SUPERSEDED'
         info['replacement_id']=next_version.replacement_id
@@ -139,8 +142,15 @@ def issue_report(db,user,i,shop=None):
 
 
 @router.get('/reports')
-def reports(user=Depends(current_user),db=Depends(get_db, scope='function')):
-    return [report_state(db,r) for r in db.scalars(select(Report).join(Inspection).where(Inspection.owner_id==user.id).order_by(Report.created_at.desc()).limit(100))]
+def reports(user=Depends(current_user),db=Depends(get_db, scope='function'),
+            limit:int=Query(100,ge=1,le=100),offset:int=Query(0,ge=0,le=2147483647)):
+    page = (select(Report, Revocation, ReportSupersession)
+            .join(Inspection, Inspection.id == Report.inspection_id)
+            .outerjoin(Revocation, Revocation.report_id == Report.id)
+            .outerjoin(ReportSupersession, ReportSupersession.report_id == Report.id)
+            .where(Inspection.owner_id == user.id)
+            .order_by(Report.created_at.desc(), Report.id.desc()).offset(offset).limit(limit))
+    return [projected_state(*row) for row in db.execute(page)]
 
 
 @router.get('/inspections/{inspection_id}/report')
@@ -300,7 +310,7 @@ def public_verify(token:str,db=Depends(get_db, scope='function')):
     for key in ('review_id','evidence_hashes'):
         info['payload']['cosmetic'].pop(key,None)
     for check in info['payload']['checks']:
-        for key in ('measured_value','evidence','message'):
+        for key in ('measured_value','evidence','message','app_version'):
             check.pop(key,None)
     info['payload_is_privacy_projection']=True
     return info
