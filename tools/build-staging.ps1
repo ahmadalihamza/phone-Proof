@@ -1,5 +1,5 @@
 # Uses the current Windows user's encrypted keystore credentials, never CLI password arguments.
-param([ValidateSet('upload','direct')][string]$Channel='upload')
+param([ValidateSet('upload','direct')][string]$Channel='upload', [switch]$Offline, [switch]$Candidate)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 $dir=Join-Path $env:LOCALAPPDATA 'PhoneProof/private/signing'
@@ -12,7 +12,10 @@ Push-Location "$root/android"
 try {
     $env:PHONEPROOF_STORE_PASSWORD=[System.Net.NetworkCredential]::new('', $secret).Password
     $env:PHONEPROOF_KEY_PASSWORD=$env:PHONEPROOF_STORE_PASSWORD
-    & "$root/.tools/gradle-8.11.1/bin/gradle.bat" --max-workers=1 --no-daemon '-PapiBaseUrl=https://http--phoneproof-api--2lsx9bz6l89b.code.run/api/v1/' $task
+    $extra = @()
+    if ($Offline) { $extra += '--offline' }
+    if ($Candidate) { $extra += '-PcandidateBuild=true' }
+    & "$root/.tools/gradle-8.11.1/bin/gradle.bat" --max-workers=1 --no-daemon @extra '-PapiBaseUrl=https://http--phoneproof-api--2lsx9bz6l89b.code.run/api/v1/' $task
     if ($LASTEXITCODE) {throw "Gradle failed for $Channel"}
 } finally {
     Pop-Location

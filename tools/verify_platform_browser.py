@@ -1,5 +1,6 @@
 """Browser acceptance used by verify_android_backend.py --shop-platform."""
 import base64
+import io
 from pathlib import Path
 import re
 import secrets
@@ -7,6 +8,46 @@ import subprocess
 import sys
 
 from playwright.sync_api import expect, sync_playwright
+from PIL import Image
+
+
+def verify_wallet_review(origin, buyer, admin):
+    """Use only the local synthetic ledger. Never submit a transfer to a remote service."""
+    if not re.fullmatch(r'http://127\.0\.0\.1:\d+', origin):
+        raise ValueError('Expected the loopback acceptance server')
+    endpoint = origin + '/api/v1/transfers'
+    catalog = buyer.get(endpoint).json()
+    assert catalog['recipient'] == '03000000000'
+    plan = next(p for p in catalog['plans'] if p['id'] == 'ep-pro')
+    assert plan['currency'] == 'PKR' and plan['report_limit'] == 100
+    proof = io.BytesIO()
+    Image.new('RGB', (180, 240), 'gray').save(proof, 'PNG')
+    reference = '12345678'
+    response = buyer.post(endpoint, headers={'Origin': origin, 'X-PhoneProof-Request': 'dashboard'},
+                          multipart={'plan_id': plan['id'], 'terms': plan['terms'], 'reference': reference,
+                                     'proof': {'name': 'fixture.png', 'mimeType': 'image/png', 'buffer': proof.getvalue()}})
+    assert response.status == 200, response.status
+    claim = response.json()
+    assert claim['latest']['status'] == 'PENDING' and not claim['active']
+    path = origin + '/api/v1/admin/transfers/' + claim['latest']['id'] + '/proof'
+    assert buyer.get(path).status == 403
+    admin.get_by_role('navigation').get_by_role('link', name='Easypaisa review').click()
+    admin.get_by_role('button', name='Review', exact=True).click()
+    dialog = admin.get_by_role('dialog')
+    expect(dialog.locator('img.proof')).to_have_js_property('naturalWidth', 180)
+    dialog.get_by_label('Transaction ID from your wallet').fill(reference)
+    dialog.get_by_role('checkbox').check()
+    submit = dialog.get_by_role('button', name='Confirm deposit & activate')
+    for amount, status in [('1499', 422), ('1500', 200)]:
+        dialog.get_by_label('Amount received (PKR)').fill(amount)
+        admin.once('dialog', lambda prompt: prompt.accept())
+        with admin.expect_response(lambda r: r.url.endswith('/review') and r.request.method == 'POST') as result:
+            submit.click()
+        assert result.value.status == status
+        assert buyer.get(endpoint).json()['active'] == (status == 200)
+    expect(dialog).not_to_be_visible()
+    assert admin.context.request.get(path).status == 404
+    print('PASS: synthetic deposit held for review, mismatch denied, approval activated term and removed proof', flush=True)
 
 
 def verify_platform(origin, env, output, run_device, browser_channel):
@@ -29,11 +70,6 @@ with SessionLocal.begin() as db:
     audit(db,user.id,'ADMIN_PROVISIONED')
 print(code_at(secret,int(time.time()//30)))
 '''
-    otp = subprocess.check_output(
-        [sys.executable, '-c', bootstrap], text=True, timeout=25,
-        cwd=Path(__file__).resolve().parents[1] / 'backend',
-        env=env | {'QA_ADMIN_EMAIL':email,'QA_ADMIN_PASSWORD':password,'QA_ADMIN_TOTP':secret},
-    ).strip()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel=browser_channel)
         admin_context = browser.new_context(viewport={'width': 1360, 'height': 900})
@@ -61,6 +97,13 @@ print(code_at(secret,int(time.time()//30)))
         admin.goto(origin + '/admin')
         admin.get_by_label('Email').fill(email)
         admin.get_by_label('Password',exact=True).fill(password)
+        # Generate the fixture code at sign-in. Browser startup and shop
+        # registration can outlast a TOTP window on busy build machines.
+        otp = subprocess.check_output(
+            [sys.executable, '-c', bootstrap], text=True, timeout=120,
+            cwd=Path(__file__).resolve().parents[1] / 'backend',
+            env=env | {'QA_ADMIN_EMAIL':email,'QA_ADMIN_PASSWORD':password,'QA_ADMIN_TOTP':secret},
+        ).strip()
         admin.get_by_label('Authenticator code').fill(otp)
         admin.get_by_role('button',name='Sign in').click()
         admin.get_by_role('navigation').get_by_role('link',name='Shop applications').click()
@@ -92,6 +135,7 @@ print(code_at(secret,int(time.time()//30)))
         expect(admin.get_by_role('cell',name='platform-personal@example.com')).to_be_visible()
         admin.get_by_role('navigation').get_by_role('link',name='Subscriptions').click()
         expect(admin.get_by_role('heading',name='Subscriptions',exact=True)).to_be_visible()
+        verify_wallet_review(origin, personal_context.request, admin)
         personal_context.close()
 
         shop.get_by_role('button',name='Check status').click()

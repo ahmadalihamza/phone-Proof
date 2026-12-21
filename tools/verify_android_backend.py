@@ -74,6 +74,7 @@ def main(argv=None):
             'MEDIA_DIR': str(temporary / 'media'), 'PUBLIC_REPORT_BASE_URL': f'http://127.0.0.1:{port}',
             'DEVELOPMENT_PAYMENTS': 'true' if args.shop_platform or args.browser_only else 'false', 'REDIS_URL': '', 'MODEL_MANIFEST': '',
             'SMTP_HOST': '', 'SMTP_USERNAME': '', 'SMTP_PASSWORD': '', 'SMTP_FROM': '',
+            'EASYPAISA_NUMBER': '03000000000' if args.shop_platform or args.browser_only else '',
             'S3_BUCKET': '', 'S3_ACCESS_KEY': '', 'S3_SECRET_KEY': '', 'MFA_ENCRYPTION_KEY': secrets.token_hex(32),
             'ALLOWED_HOSTS': 'localhost,127.0.0.1',
         }
