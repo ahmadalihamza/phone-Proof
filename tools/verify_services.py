@@ -59,7 +59,9 @@ def run_postgresql(binary_directory, output, backup_restore=False):
         with (output / 'postgres-init.log').open('w', encoding='utf-8') as log:
             subprocess.run([executable('initdb'), '-D', str(cluster), '-U', 'phoneproof',
                 '-A', 'scram-sha-256', '--pwfile', str(password_file), '--encoding=UTF8', '--locale=C'],
-                check=True, stdout=log, stderr=subprocess.STDOUT, timeout=90, creationflags=HIDDEN)
+                # initdb syncs the new cluster to disk. Allow slow Windows drives
+                # to finish without disabling durable writes in the restore drill.
+                check=True, stdout=log, stderr=subprocess.STDOUT, timeout=300, creationflags=HIDDEN)
         password_file.unlink()
         with (output / 'postgres-server.log').open('w', encoding='utf-8') as log:
             process = subprocess.Popen([executable('postgres'), '-D', str(cluster), '-h', '127.0.0.1',
@@ -100,16 +102,18 @@ def run_postgresql(binary_directory, output, backup_restore=False):
             if process.poll() is None:
                 with (output / 'postgres-stop.log').open('w', encoding='utf-8') as log:
                     try:
-                        subprocess.run([executable('pg_ctl'), '-D', str(cluster), '-m', 'fast', '-w', 'stop'],
-                            stdout=log, stderr=subprocess.STDOUT, timeout=45, creationflags=HIDDEN)
+                        # A restore may have thousands of dirty files on a busy Windows host.
+                        # Let the checkpointer finish before touching any cluster files.
+                        subprocess.run([executable('pg_ctl'), '-D', str(cluster), '-m', 'fast',
+                                        '-t', '300', '-w', 'stop'],
+                            stdout=log, stderr=subprocess.STDOUT, timeout=315, creationflags=HIDDEN)
                     except subprocess.TimeoutExpired:
-                        pass  # The owned process is terminated below if shutdown stalls.
+                        pass
                 try:
-                    process.wait(timeout=10)
+                    process.wait(timeout=30)
                 except subprocess.TimeoutExpired:
-                    process.terminate()
-                    process.wait(timeout=10)
-            report['stopped'] = process.poll() is not None
+                    raise RuntimeError('Shutdown incomplete. Retained the disposable cluster for recovery.') from None
+            report['stopped'] = process.poll() == 0 and not (cluster / 'postmaster.pid').exists()
         # Delete only the cluster we created beneath this fresh output directory.
         if cluster.exists() and (process is None or report['stopped']):
             resolved = cluster.resolve()
