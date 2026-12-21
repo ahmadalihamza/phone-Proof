@@ -85,11 +85,20 @@ internal object SensorWindowAnalysis {
             fresh.maxOf { it.axes[axis].toDouble() } - fresh.minOf { it.axes[axis].toDouble() }
         } else emptyList()
         val intervals = fresh.zipWithNext().map { (it.second.timestampNanos - it.first.timestampNanos) / 1e6 }
+        // Use observed inter-event times only. Android can batch events and change its
+        // sampling rate, so gaps are descriptive and carry no pass/fail threshold.
+        val cadence = buildMap {
+            if (finite && monotonic && intervals.isNotEmpty()) {
+                put("observed_rate_hz", (1000.0 / intervals.average()).toString())
+                put("longest_gap_ms", intervals.max().toString())
+                if (intervals.size > 1) put("interval_spread_ms", (intervals.max() - intervals.min()).toString())
+            }
+        }
         return mapOf("probe_kind" to "sensor_window", "sample_window_complete" to "true",
             "samples" to fresh.size.toString(), "outside_window_samples" to (samples.size - fresh.size).toString(),
             "stream_valid" to (finite && monotonic).toString(), "timestamp_monotonic" to monotonic.toString(),
             "variation" to variation.joinToString(), "latest_axes" to fresh.lastOrNull()?.axes.orEmpty().joinToString(),
             "observed_interval_ms" to if (intervals.isEmpty()) "unavailable" else intervals.average().toString(),
-            "sample_window_ms" to ((endNanos - startNanos) / 1e6).toString())
+            "sample_window_ms" to ((endNanos - startNanos) / 1e6).toString()) + cadence
     }
 }

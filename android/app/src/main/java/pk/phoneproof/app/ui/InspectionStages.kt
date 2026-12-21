@@ -1,6 +1,8 @@
 package pk.phoneproof.app.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -31,9 +33,9 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
     fun label(w: InspectionWorkflow): String {
         val results = checks(w).mapNotNull { latest[it.id] }
         return when {
+            hasTouchDraft(w) -> "Progress saved · resume"
             results.isEmpty() -> "Not started"
             results.any { it.status == DiagnosticStatus.FAIL } -> "Problem recorded"
-            hasTouchDraft(w) -> "Progress saved · resume"
             !reviewed(w) -> "In progress"
             results.all { it.status == DiagnosticStatus.NOT_SUPPORTED } -> "Unavailable on this phone"
             results.any { it.status in setOf(DiagnosticStatus.INCONCLUSIVE, DiagnosticStatus.SKIPPED_BY_USER, DiagnosticStatus.NOT_ACCESSIBLE) } -> "Needs review"
@@ -50,7 +52,7 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
         LazyColumn(Modifier.weight(1f).testTag("inspection-list"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(if(inspection.serverFinalized) "Inspection finalized" else "Check this phone", style = MaterialTheme.typography.headlineMedium)
-                if(!inspection.serverFinalized) Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(!inspection.serverFinalized) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected=quick,onClick={quick=true},label={ Text("Quick") })
                     FilterChip(selected=!quick,onClick={quick=false},label={ Text("Comprehensive") })
                 }
@@ -59,6 +61,7 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
                 Spacer(Modifier.height(12.dp))
                 LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
             }
+            item { TextButton(onClick = onDetails) { Text("Results & evidence") } }
             item { Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
                 Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppIcon(if(autoProblem)AppSymbol.Alert else if(autoDone&&!autoUnverified) AppSymbol.Check else AppSymbol.Info,
@@ -90,23 +93,26 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
                     else if(rows.any { it.syncError != null }) "Saved on phone · sync needs attention"
                     else if(rows.any { !it.synced }) "Saved on phone · awaiting sync" else "Saved on phone",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = onDetails) { Text("Results & evidence") }
                 TextButton(onClick = { advanced = !advanced }) { Text(if(advanced) "Hide additional checks" else "Additional checks") }
             }
             if(advanced) items(InspectionWorkflows.advanced(definitions), key = { it.id }) { stage ->
                 OutlinedButton(onClick = { onWorkflow(stage) }, enabled = !busy && !inspection.serverFinalized, modifier = Modifier.fillMaxWidth()) { Text(stage.title) }
             }
             item {
-                OutlinedButton(onClick = onPair, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Add photos with another phone") }
+                if(!inspection.serverFinalized) OutlinedButton(onClick = onPair, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Add photos with another phone") }
                 if(!quick || inspection.serverFinalized)
                     TextButton(onClick = onCloudReport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if(inspection.serverFinalized) "Open cloud report" else "Publish cloud report") }
             }
         }
         Surface {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if(next != null && !inspection.serverFinalized) Button(onClick = { onWorkflow(next) }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Continue · ${next.title}") }
-                if(next == null) Text(if(quick) "Quick review complete." else "Stages reviewed. Check any unverified results before sharing.", style = MaterialTheme.typography.bodySmall)
-                if(next == null) Button(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if(quick) "Save partial report" else "Save report on phone") }
+                if(next != null && !inspection.serverFinalized) Button(onClick = { onWorkflow(next) }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Continue · ${next.title}") }
+                if(next == null && !inspection.serverFinalized) Text(when {
+                    !autoDone -> "Self-checks incomplete. Retry or save a partial report."
+                    quick -> "Quick stages reviewed. Other checks may be untested."
+                    else -> "Stages reviewed. Check any unverified results before sharing."
+                }, style = MaterialTheme.typography.bodySmall)
+                if(next == null) Button(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if(quick || !autoDone) "Save partial report" else "Save report on phone") }
                 else TextButton(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save partial report") }
             }
         }

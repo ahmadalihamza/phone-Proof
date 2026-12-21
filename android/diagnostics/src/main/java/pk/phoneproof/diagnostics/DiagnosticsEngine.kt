@@ -103,7 +103,8 @@ class DiagnosticsEngine(private val context: Context) {
     }
 
     fun result(d:DiagnosticDefinition,status:DiagnosticStatus,values:Map<String,String>,message:String,started:String=Instant.now().toString(),evidence:Map<String,String> = values):DiagnosticResult =
-        DiagnosticResult(d.id,status,values,evidence,message,started,Instant.now().toString(),d.version,d.handler,d.passCriteria)
+        DiagnosticResult(d.id,status,values,evidence,message,started,Instant.now().toString(),d.version,d.handler,d.passCriteria,
+            appVersion = BuildConfig.APP_VERSION)
 
     private fun system(d:DiagnosticDefinition):Observation {
         val field=d.parameters["field"]

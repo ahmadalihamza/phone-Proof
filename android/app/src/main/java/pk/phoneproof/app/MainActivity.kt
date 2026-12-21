@@ -359,7 +359,7 @@ private fun InspectionSummary(item: LocalInspection, onClick: () -> Unit) {
 @Composable
 private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspection, rows: List<LocalResult>, busy: Boolean,
     onRun: (DiagnosticDefinition) -> Unit, onPair: () -> Unit, onFinalize: () -> Unit) {
-    val definitions = remember(inspection.profile) { vm.definitions() }
+    val definitions = remember(inspection.id, inspection.definitionSnapshot) { vm.definitions() }
     val attempts = remember(rows) { rows.map { DiagnosticRegistry.json.decodeFromString<DiagnosticResult>(it.payload) } }
     val results = remember(attempts) { DiagnosticAttempts.latest(attempts) }
     val rule = vm.scoringRules.rules.firstOrNull { it.version == inspection.scoreRuleVersion }
@@ -368,11 +368,13 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
     var deviceInfo by rememberSaveable(inspection.id) { mutableStateOf(false) }
     var filter by rememberSaveable(inspection.id) { mutableStateOf("All") }
     var category by rememberSaveable(inspection.id) { mutableStateOf("All") }
+    var query by rememberSaveable(inspection.id) { mutableStateOf("") }
     var detail by remember { mutableStateOf<DiagnosticDefinition?>(null) }
     var explain by remember { mutableStateOf(false) }
     val candidates = definitions.filter { it.implementation == "ENABLED" && if(deviceInfo) it.weight == 0.0 else it.weight > 0 }
     val categories = candidates.map { it.category }.distinct()
-    val filtered = candidates.filter { d -> (category == "All" || d.category == category) && when(filter) {
+    val filtered = candidates.filter { d -> matchesCheck(d.title, d.id, d.category, query) &&
+        (category == "All" || d.category == category) && when(filter) {
         "To do" -> results[d.id] == null || d in progress.required
         "Issues" -> results[d.id]?.status in setOf(DiagnosticStatus.FAIL, DiagnosticStatus.INCONCLUSIVE, DiagnosticStatus.NOT_ACCESSIBLE)
         else -> true
@@ -406,6 +408,12 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
                     Tab(!deviceInfo, { deviceInfo = false; category = "All"; filter = "All" }, text = { Text("Checks") })
                     Tab(deviceInfo, { deviceInfo = true; category = "All"; filter = "All" }, text = { Text("Device info") })
                 }
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    label = { Text(if (deviceInfo) "Search device info" else "Search checks") },
+                    trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { query = "" }) { Text("Clear") } },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     (listOf("All") + categories).forEach { c -> FilterChip(category == c, { category = c }, label = { Text(if(c == "All") "All categories" else categoryLabel(c)) }) }
                 }
@@ -415,7 +423,13 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
                     } }
                 }
             }
-            if(filtered.isEmpty()) item { Text(if(filter == "Issues") "No problems in this view." else "Nothing left in this view.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if(filtered.isEmpty()) item {
+                Text(when {
+                    query.isNotBlank() -> "No matches. Try another category or tab."
+                    filter == "Issues" -> "No issues recorded in this view."
+                    else -> "Nothing left in this view."
+                }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             items(filtered, key = { it.id }) { d ->
                 val result = results[d.id]
                 Surface(onClick = { detail = d }, shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
@@ -423,8 +437,11 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
                         val color = statusColor(result?.status)
                         AppIcon(when(result?.status) { DiagnosticStatus.PASS -> AppSymbol.Check; DiagnosticStatus.FAIL -> AppSymbol.Alert; null -> AppSymbol.Play; else -> AppSymbol.Info }, tint = color)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(d.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(statusLabel(result?.status), style = MaterialTheme.typography.bodySmall, color = color)
+                            Text(d.title, style = MaterialTheme.typography.titleMedium)
+                            Text(d.resultLabel(result), style = MaterialTheme.typography.bodySmall, color = color)
+                            primaryReading(d.id, result?.measuredValue.orEmpty())?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                         AppIcon(AppSymbol.Next, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -432,23 +449,27 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
             }
             item {
                 val rejected = rows.count { it.syncError != null }; val uploads = rows.count { !it.synced }
-                Text(if(rejected > 0) "$rejected uploads need attention" else if(uploads > 0) "Saved on phone · $uploads awaiting sync" else "All results synced",
+                Text(if(rows.isEmpty()) "No results recorded" else if(rejected > 0) "$rejected uploads need attention" else if(uploads > 0) "Saved on phone · $uploads awaiting sync" else "All results synced",
                     style = MaterialTheme.typography.bodySmall, color = if(rejected > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Surface(color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                progress.next?.let { Text("Next: ${it.title}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (!inspection.serverFinalized) progress.next?.let { Text("Next: ${it.title}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (inspection.serverFinalized) {
+                        Button(enabled = !busy, onClick = onFinalize, modifier = Modifier.fillMaxWidth()) { Text("Open cloud report") }
+                    } else {
                     Button(enabled = !busy && (progress.next != null || progress.ready), onClick = { progress.next?.let(onRun) ?: onFinalize() }, modifier = Modifier.weight(1f).height(52.dp)) {
                         Text(if(progress.ready) "Create report" else if(progress.next != null) "Continue inspection" else "No measured checks", Modifier.weight(1f)); AppIcon(AppSymbol.Next)
                     }
                     OutlinedIconButton(onClick = onPair, enabled = !busy, modifier = Modifier.size(52.dp), shape = MaterialTheme.shapes.medium) { AppIcon(AppSymbol.Scan, "Pair scanner for photos") }
+                    }
                 }
             }
         }
     }
-    detail?.let { d -> CheckDetails(d, results[d.id], rows.lastOrNull { it.checkId == d.id }?.syncError, busy,
+    detail?.let { d -> CheckDetails(d, results[d.id], rows.lastOrNull { it.checkId == d.id }?.syncError, busy, inspection.serverFinalized,
         { detail = null }, { detail = null; onRun(d) }, { detail = null; vm.skip(d) }) }
     if(explain) ModalBottomSheet(onDismissRequest = { explain = false }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -475,20 +496,33 @@ private fun Metric(label: String, number: Int, color: Color) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CheckDetails(d: DiagnosticDefinition, result: DiagnosticResult?, syncError: String?, busy: Boolean, onDismiss: () -> Unit, onRun: () -> Unit, onSkip: () -> Unit) {
+private fun CheckDetails(d: DiagnosticDefinition, result: DiagnosticResult?, syncError: String?, busy: Boolean, locked: Boolean, onDismiss: () -> Unit, onRun: () -> Unit, onSkip: () -> Unit) {
     var technical by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(d.title, style = MaterialTheme.typography.headlineMedium)
-            Text(statusLabel(result?.status), color = statusColor(result?.status), style = MaterialTheme.typography.titleMedium)
+            Text(d.resultLabel(result), color = statusColor(result?.status), style = MaterialTheme.typography.titleMedium)
+            primaryReading(d.id, result?.measuredValue.orEmpty())?.let { Text(it, style = MaterialTheme.typography.titleLarge) }
+            Text(result?.message?.takeIf { it.isNotBlank() } ?: d.description, style = MaterialTheme.typography.bodyMedium)
+            if(result?.measuredValue?.containsKey("observed_rate_hz") == true) {
+                Text("Sensor timing can vary with motion and Android scheduling.", style = MaterialTheme.typography.bodySmall)
+            }
             if(result != null) Text(formatInspectionTime(result.completedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if(syncError != null) Text("Upload needs attention. Retry from inspection options.", color = MaterialTheme.colorScheme.error)
-            Button(enabled = !busy, onClick = onRun, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if(result == null) "Start check" else "Run again") }
-            TextButton(enabled = !busy, onClick = onSkip) { Text("Skip for now") }
+            if (locked) Text("Finalized · Start a new inspection to retest.") else {
+                Button(enabled = !busy, onClick = onRun, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if(result == null) "Start check" else "Run again") }
+                TextButton(enabled = !busy, onClick = onSkip) { Text("Skip for now") }
+            }
             HorizontalDivider()
             TextButton(onClick = { technical = !technical }) { Text(if(technical) "Hide evidence" else "View evidence & test details") }
             if(technical) {
-                Text(d.description, style = MaterialTheme.typography.bodyMedium)
+                if (!result?.message.isNullOrBlank()) Text(d.description, style = MaterialTheme.typography.bodyMedium)
+                result?.let { sample ->
+                    ExpertAnalysis.fields(sample).forEach { (key, value) ->
+                        val name = key.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                        Text("$name · ${reading(d.id, key, value)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 Text("Expected: ${d.passCriteria}", style = MaterialTheme.typography.bodySmall)
                 Text("${d.mode.replace('_', ' ')} · v${d.version}", style = MaterialTheme.typography.bodySmall)
                 result?.let { SelectionText("${it.message}\n\nMeasured: ${it.measuredValue}\nEvidence: ${it.evidence}\nStarted: ${it.startedAt}\nCompleted: ${it.completedAt}\nApp: ${it.appVersion}") }
@@ -503,15 +537,6 @@ private fun statusColor(status: DiagnosticStatus?): Color = when(status) {
     DiagnosticStatus.PASS -> MaterialTheme.colorScheme.primary
     DiagnosticStatus.FAIL -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-private fun statusLabel(status: DiagnosticStatus?): String = when(status) {
-    DiagnosticStatus.PASS -> "Passed"
-    DiagnosticStatus.FAIL -> "Problem found"
-    DiagnosticStatus.NOT_SUPPORTED -> "Not on this phone"
-    DiagnosticStatus.NOT_ACCESSIBLE -> "Access unavailable"
-    DiagnosticStatus.SKIPPED_BY_USER -> "Skipped"
-    DiagnosticStatus.INCONCLUSIVE -> "Needs another try"
-    null -> "Not checked"
 }
 private fun categoryLabel(value: String): String = when(value) {
     "All" -> "All"; "display" -> "Screen"; "touch" -> "Touch"; "sensors" -> "Sensors"; "biometrics" -> "Face & fingerprint"

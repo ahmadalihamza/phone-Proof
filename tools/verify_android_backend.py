@@ -35,8 +35,11 @@ def main(argv=None):
     workflow.add_argument('--shop-platform', action='store_true', help='Also verify both dashboards with a physical Android result')
     workflow.add_argument('--browser-only', action='store_true', help='Verify dashboard approval, credits and invitations without ADB')
     parser.add_argument('--browser-channel', default='chrome', help='Installed Chromium browser channel for --shop-platform')
+    parser.add_argument('--isolated-qa', action='store_true', help='Use the separate -PisolatedQA=true fixture package')
     args = parser.parse_args(argv)
     package='pk.phoneproof.app.platformqa' if args.shop_platform else PACKAGE
+    if args.isolated_qa:
+        package=package.replace('.app.', '.app.fixture.')
     runner=package+'.test/androidx.test.runner.AndroidJUnitRunner'
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)

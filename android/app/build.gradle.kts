@@ -7,6 +7,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("org.jetbrains.kotlin.kapt")
 }
+// A local candidate must never overwrite the published APK in outputs/apk/direct.
+if (providers.gradleProperty("candidateBuild").orNull == "true") {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/candidate"))
+}
 android {
     namespace = "pk.phoneproof.app"
     compileSdk = 36
@@ -15,8 +19,8 @@ android {
         buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = providers.gradleProperty("phoneproofVersionName").get()
         manifestPlaceholders["appLabel"] = "PhoneProof"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val configuredApi = providers.gradleProperty("apiBaseUrl").getOrElse("")
@@ -35,13 +39,13 @@ android {
         }
         create("verification") {
             initWith(getByName("debug"))
-            applicationIdSuffix = ".verification"
+            applicationIdSuffix = if (providers.gradleProperty("isolatedQA").orNull == "true") ".fixture.verification" else ".verification"
             matchingFallbacks += listOf("debug")
             manifestPlaceholders["appLabel"] = "PhoneProof QA"
         }
         create("platformQa") {
             initWith(getByName("debug"))
-            applicationIdSuffix = ".platformqa"
+            applicationIdSuffix = if (providers.gradleProperty("isolatedQA").orNull == "true") ".fixture.platformqa" else ".platformqa"
             matchingFallbacks += listOf("debug")
             manifestPlaceholders["appLabel"] = "PhoneProof Platform QA"
         }
@@ -121,5 +125,8 @@ dependencies {
     androidTestImplementation("androidx.room:room-testing:2.7.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    // Optional Android Studio previews. Keep offline builds usable on inspection laptops.
+    if (providers.gradleProperty("composePreview").orNull != "false") {
+        debugImplementation("androidx.compose.ui:ui-tooling")
+    }
 }

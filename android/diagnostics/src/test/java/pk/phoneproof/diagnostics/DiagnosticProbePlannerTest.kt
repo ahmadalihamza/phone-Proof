@@ -6,6 +6,21 @@ import org.junit.Test
 
 /** Synthetic observation contracts; these cases do not claim a phone was inspected. */
 class DiagnosticProbePlannerTest {
+    @Test fun cadenceUsesOnlyValidFreshEventsAndNeverInventsMissingRates() {
+        fun measure(vararg times: Long) = SensorWindowAnalysis.values(
+            times.map { TimedSensorSample(it * 1_000_000L, listOf(0f)) }, 10_000_000, 100_000_000)
+        val window = measure(1, 10, 20, 50, 70, 101)
+        assertEquals("50.0", window["observed_rate_hz"])
+        assertEquals("30.0", window["longest_gap_ms"])
+        assertEquals("20.0", window["interval_spread_ms"])
+        assertEquals("2", window["outside_window_samples"])
+        for (sparse in listOf(measure(), measure(10), measure(10, 10), measure(35, 20))) {
+            assertFalse("observed_rate_hz" in sparse)
+            assertFalse("longest_gap_ms" in sparse)
+        }
+        assertFalse("interval_spread_ms" in measure(10, 20))
+    }
+
     private fun definition(handler: String, field: String, type: String? = null) = DiagnosticDefinition(
         "$handler.${type?.let { "$it." }.orEmpty()}$field", "Synthetic check", "sensors", handler = handler,
         mode = "GUIDED_AUTOMATIC", implementation = "ENABLED", parameters = mapOf("field" to field) +

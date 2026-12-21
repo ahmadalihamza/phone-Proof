@@ -7,7 +7,11 @@ plugins {
 android {
     namespace = "pk.phoneproof.diagnostics"
     compileSdk = 36
-    defaultConfig { minSdk = 29 }
+    buildFeatures { buildConfig = true }
+    defaultConfig {
+        minSdk = 29
+        buildConfigField("String", "APP_VERSION", "\"${providers.gradleProperty("phoneproofVersionName").get()}\"")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
