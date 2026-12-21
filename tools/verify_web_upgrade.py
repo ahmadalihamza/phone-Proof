@@ -66,7 +66,8 @@ def verify(browser, origin, output, apk):
     page.route("**/*", fixture)
     page.goto(origin)
     link = page.get_by_role("link", name="Download Android APK")
-    expect(link).to_have_attribute("href", "https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.0/app-direct.apk")
+    expect(link).to_have_attribute("href", "https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.1/app-direct.apk")
+    expect(page.get_by_text("Direct 1.0.1 · 67.3 MiB · Android 10+", exact=True)).to_be_visible()
     digest = re.search(r"[0-9A-F]{64}", page.content())[0]
     if apk:
         assert sha256(apk.read_bytes()).hexdigest().upper() == digest
