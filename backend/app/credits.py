@@ -140,6 +140,9 @@ class NewOffer(Strict):
 
 @router.post('/admin/credit-offers',status_code=201)
 def new_offer(data:NewOffer,user=Depends(require_admin),db=DB):
+    from .creem import OFFER_PROVIDERS, SUBSCRIPTION_PROVIDERS
+    if data.id.startswith('ep-') or data.id in OFFER_PROVIDERS or data.id in SUBSCRIPTION_PROVIDERS:
+        raise HTTPException(422, 'Use a package ID outside reserved payment plans')
     if db.get(Plan,data.id): raise HTTPException(409,'Use a new package version ID')
     plan=Plan(id=data.id,name=data.name,price=Decimal(data.amount_minor)/100,report_limit=data.quantity,period_days=0,currency='PKR')
     db.add(plan);db.flush()

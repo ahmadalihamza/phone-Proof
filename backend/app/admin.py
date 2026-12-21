@@ -7,7 +7,7 @@ from pydantic import Field
 from .db import get_db,utcnow
 from .auth import require_admin,as_utc
 from .models import User,Inspection,Report,Audit
-from .billing import Plan,Subscription,Transaction,Refund,Promo,PaymentAttempt,Usage
+from .billing import Plan,Subscription,Transaction,Refund,Promo,PaymentAttempt,Usage,purchased_plan_name
 from .shop_models import CreditEntry
 from .inspections import Strict
 from .audit import audit
@@ -54,9 +54,13 @@ def users(q:str='',role:str='',activity:str='',offset:int=Query(0,ge=0),limit:in
     credit_balances=dict(db.execute(select(CreditEntry.wallet,func.coalesce(func.sum(CreditEntry.quantity),0)).where(CreditEntry.wallet.in_(wallet_keys)).group_by(CreditEntry.wallet)).all()) if wallet_keys else {}
     subs_by_user={}
     if user_ids:
-        for sub,plan in db.execute(select(Subscription,Plan).join(Plan,Subscription.plan_id==Plan.id).where(Subscription.user_id.in_(user_ids),Subscription.status=='ACTIVE').order_by(Subscription.current_period_start.desc())):
+        active=(select(Subscription,purchased_plan_name()).join(Plan,Subscription.plan_id==Plan.id)
+                .outerjoin(Transaction,Subscription.transaction_id==Transaction.id)
+                .where(Subscription.user_id.in_(user_ids),Subscription.status=='ACTIVE')
+                .order_by(Subscription.current_period_start.desc()))
+        for sub,plan_name in db.execute(active):
             if sub.user_id not in subs_by_user and as_utc(sub.current_period_end)>now:
-                subs_by_user[sub.user_id]={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan.name,'current_period_end':sub.current_period_end,'report_limit':sub.report_limit}
+                subs_by_user[sub.user_id]={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan_name,'current_period_end':sub.current_period_end,'report_limit':sub.report_limit}
     return [{'id':u.id,'email':u.email,'display_name':u.display_name,'role':u.role,'suspended':bool(u.suspended),
              'email_verified':u.email_verified_at is not None,'created_at':u.created_at,
              'last_sign_in_at':as_utc(last_sign_in) if last_sign_in else None,
@@ -68,13 +72,13 @@ def users(q:str='',role:str='',activity:str='',offset:int=Query(0,ge=0),limit:in
 @router.get('/subscriptions')
 def subscriptions(q:str='',status:str='',offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):
     now=utcnow()
-    query=(select(Subscription,User.email,Plan.name,Transaction.provider,Transaction.amount,Transaction.currency)
+    query=(select(Subscription,User.email,purchased_plan_name(),Transaction.provider,Transaction.amount,Transaction.currency)
            .join(User,Subscription.user_id==User.id)
            .join(Plan,Subscription.plan_id==Plan.id)
            .outerjoin(Transaction,Subscription.transaction_id==Transaction.id))
     if q:
         term=q[:100]
-        query=query.where(User.email.contains(term,autoescape=True) | Subscription.plan_id.contains(term,autoescape=True) | Plan.name.contains(term,autoescape=True))
+        query=query.where(User.email.icontains(term,autoescape=True) | Subscription.plan_id.icontains(term,autoescape=True) | purchased_plan_name().icontains(term,autoescape=True))
     effective=case(
         (Subscription.status=='ACTIVE',case(
             (Subscription.current_period_end>now,'ACTIVE'),
@@ -111,7 +115,10 @@ def admin_plans(user=Depends(require_admin),db=Depends(get_db, scope='function')
 def billing(user=Depends(require_admin),db=Depends(get_db, scope='function')):
     now=utcnow()
     tx_rows=db.execute(select(Transaction,User.email).join(User,Transaction.user_id==User.id).order_by(Transaction.created_at.desc()).limit(200)).all()
-    sub_rows=db.execute(select(Subscription,User.email,Plan.name).join(User,Subscription.user_id==User.id).join(Plan,Subscription.plan_id==Plan.id).order_by(Subscription.current_period_start.desc()).limit(200)).all()
+    sub_rows=db.execute(select(Subscription,User.email,purchased_plan_name())
+        .join(User,Subscription.user_id==User.id).join(Plan,Subscription.plan_id==Plan.id)
+        .outerjoin(Transaction,Subscription.transaction_id==Transaction.id)
+        .order_by(Subscription.current_period_start.desc(),Subscription.id).limit(200)).all()
     sub_ids=[s.id for s,*_ in sub_rows]
     usage_counts=dict(db.execute(select(Usage.subscription_id,func.count()).where(Usage.subscription_id.in_(sub_ids)).group_by(Usage.subscription_id)).all()) if sub_ids else {}
     return {'transactions':[{'id':t.id,'user_id':t.user_id,'user_email':email,'amount':str(t.amount),'currency':t.currency,'status':t.status,'provider':t.provider,'provider_reference':t.provider_reference,'fulfillment_status':t.fulfillment_status,'created_at':t.created_at} for t,email in tx_rows],

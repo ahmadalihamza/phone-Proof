@@ -37,10 +37,12 @@ function reviewTransfer(t) {
   dialog("Review deposit",el("strong",t.email+" · "+t.name+" · PKR "+t.price),
     el("p","Submitted ID "+t.reference+" · "+when(t.created_at)),image,
     el("p","Check your Easypaisa activity. Confirm the recipient, amount, date and sender. A screenshot alone cannot prove payment."),
-    form([field("reference","Transaction ID from your wallet",{pattern:"[0-9]{6,30}",autocomplete:"off"})],
+    form([field("reference","Transaction ID from your wallet",{pattern:"[0-9]{6,30}",autocomplete:"off",inputMode:"numeric"}),
+          field("amount","Amount received (PKR)",{type:"number",min:0.01,step:0.01,autocomplete:"off",inputMode:"decimal"}),
+          field("matched_parties","I matched the sender and recipient in the wallet ledger",{type:"checkbox"})],
       "Confirm deposit & activate",async d=>{
         if(window.confirm("Received PKR "+t.price+" for "+t.email+"? This activates "+t.name+" immediately."))
-          await send({...d,received:true,action:"APPROVED"});
+          await send({...d,matched_parties:d.matched_parties==="on",currency:"PKR",received:true,action:"APPROVED"});
       }),
     form([field("reason","Reason for customer",{minLength:5,maxLength:300})],"Reject payment",async d=>{
       if(window.confirm("Reject this request and remove its screenshot?")) await send({...d,action:"REJECTED"});

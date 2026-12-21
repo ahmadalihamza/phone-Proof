@@ -10,7 +10,7 @@ from .audit import audit
 from .db import get_db, utcnow
 from .inspections import Strict, latest, owned
 from .models import Inspection, Report, User, RefreshToken
-from .billing import Plan, Refund, Subscription, Transaction, Usage, entitlement, subscription
+from .billing import Plan, Refund, Subscription, Transaction, Usage, entitlement, subscription, purchased_plan_name
 from .shop_models import Shop, ShopSession, CreditEntry, Notice, Ticket
 from .scoring import CURRENT_RULE_VERSION
 from .config import settings
@@ -73,9 +73,10 @@ def my_activity(user=Depends(current_user),db=DB):
     sub=subscription(db,user)
     sub_info=None
     if sub:
-        plan=db.get(Plan,sub.plan_id)
+        name=db.scalar(select(purchased_plan_name()).select_from(Plan)
+                       .outerjoin(Transaction,Transaction.id==sub.transaction_id).where(Plan.id==sub.plan_id))
         used=db.scalar(select(func.count()).select_from(Usage).where(Usage.subscription_id==sub.id)) or 0
-        sub_info={'id':sub.id,'plan_id':sub.plan_id,'plan_name':plan.name if plan else sub.plan_id,
+        sub_info={'id':sub.id,'plan_id':sub.plan_id,'plan_name':name or sub.plan_id,
                   'status':sub.status,'current_period_start':sub.current_period_start,
                   'current_period_end':sub.current_period_end,'cancel_at_period_end':sub.cancel_at_period_end,
                   'next_plan_id':sub.next_plan_id,'report_limit':sub.report_limit,
@@ -188,24 +189,28 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
 @router.get('/admin/platform')
 def platform(user=Depends(require_admin),db=DB):
     from .payment_providers import TEST_PROVIDERS
-    sales=db.execute(select(Transaction.provider,Transaction.status,Transaction.currency,func.count(),func.sum(Transaction.amount))
-        .group_by(Transaction.provider,Transaction.status,Transaction.currency)).all()
-    totals_by_currency={}
-    sandbox=Transaction.provider.in_(TEST_PROVIDERS)
-    for provider,operation in ((sandbox,'sandbox'),(~sandbox,'verified')):
-        gross=dict(db.execute(select(Transaction.currency,func.sum(Transaction.amount)).where(
-            provider,Transaction.status.in_(['PAID','REFUNDED'])).group_by(Transaction.currency)).all())
-        refunded=dict(db.execute(select(Transaction.currency,func.sum(Refund.amount)).join(Transaction).where(
-            provider,Refund.status=='REFUNDED').group_by(Transaction.currency)).all())
-        for currency in {'PKR','USD'} | gross.keys() | refunded.keys():
-            collected,returned=gross.get(currency,0),refunded.get(currency,0)
-            totals_by_currency.setdefault(currency,{})[operation]={
-                'gross_minor':int(collected*100),'refunded_minor':int(returned*100),
-                'net_collected_minor':int((collected-returned)*100)}
+    # Refund.transaction_id is unique. Aggregate orders and confirmed refunds in
+    # one database snapshot so a concurrent settlement cannot skew net collected.
+    sales=db.execute(select(Transaction.provider,Transaction.status,Transaction.currency,
+                            func.count(),func.sum(Transaction.amount),func.coalesce(func.sum(Refund.amount),0))
+        .outerjoin(Refund,(Refund.transaction_id==Transaction.id) & (Refund.status=='REFUNDED'))
+        .group_by(Transaction.provider,Transaction.status,Transaction.currency)
+        .order_by(Transaction.currency,Transaction.provider,Transaction.status)).all()
+    totals_by_currency={
+        currency:{mode:dict(gross_minor=0,refunded_minor=0,net_collected_minor=0) for mode in ('sandbox','verified')}
+        for currency in sorted({'PKR','USD'} | {r.currency for r in sales})}
+    for provider,status,currency,_,amount,refunded in sales:
+        if status not in ('PAID','REFUNDED'):
+            continue
+        mode='sandbox' if provider in TEST_PROVIDERS else 'verified'
+        totals=totals_by_currency[currency][mode]
+        totals['gross_minor']+=int(amount*100)
+        totals['refunded_minor']+=int(refunded*100)
+        totals['net_collected_minor']+=int((amount-refunded)*100)
     return {'shop_states':dict(db.execute(select(Shop.status,func.count()).group_by(Shop.status)).all()),
             'inspection_states':dict(db.execute(select(Inspection.status,func.count()).group_by(Inspection.status)).all()),
             'credit_movements':dict(db.execute(select(CreditEntry.kind,func.sum(CreditEntry.quantity)).group_by(CreditEntry.kind)).all()),
-            'transactions':[{'provider':p,'status':s,'currency':c,'orders':n,'amount_minor':int(amount*100)} for p,s,c,n,amount in sales],
+            'transactions':[{'provider':p,'status':s,'currency':c,'orders':n,'amount_minor':int(amount*100)} for p,s,c,n,amount,_ in sales],
             'collection_totals':totals_by_currency['PKR'],'collection_totals_by_currency':totals_by_currency,
             'rubric_version':CURRENT_RULE_VERSION,'sandbox_payments':settings.development_payments,
             'advertising_enabled':False,'environment':settings.app_env}

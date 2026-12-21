@@ -200,6 +200,11 @@ def lock_account(db,user):
     return db.scalar(select(User).where(User.id==user.id).with_for_update())
 
 
+def purchased_plan_name():
+    """Use the checkout name, falling back to the catalog for pre-snapshot terms."""
+    return func.coalesce(Transaction.plan_snapshot['name'].as_string(), Plan.name)
+
+
 def subscription(db,user):
     sub=db.scalar(select(Subscription).where(Subscription.user_id==user.id,Subscription.status=='ACTIVE').order_by(Subscription.current_period_start.desc()).with_for_update())
     if sub and as_utc(sub.current_period_end)<=utcnow():

@@ -67,6 +67,9 @@ def create_checkout(db, user, data, renewal_of=None):
         if used or paid_or_pending:
             raise HTTPException(409, 'This report already has an entitlement or pending purchase')
     if plan.period_days:
+        from .transfers import Transfer
+        if db.scalar(select(Transfer.id).where(Transfer.pending_owner==user.id)):
+            raise HTTPException(409, 'Wait for the pending transfer review before starting another checkout')
         active = subscription(db, user)
         pending = db.scalar(select(Transaction).where(Transaction.user_id == user.id,
             Transaction.kind == 'SUBSCRIPTION_PURCHASE', Transaction.status == 'PENDING'))
