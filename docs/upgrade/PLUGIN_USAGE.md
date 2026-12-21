@@ -1,5 +1,7 @@
 # Tool register • 21 December 2026
 
+Deployment follow-up supersedes earlier access limits. Used plugin-management discovery, computer-use with the owner's signed-in Chrome for Cloudflare Pages, the local Northflank account for scoped service status and build, and GitHub CLI for approved pushes, release and CI. No credentials exported. Context7, Figma, Mobbin, Supabase and Vercel appeared later. No new design service, database or host needed to publish the existing implementation.
+
 Session inventory from exposed namespaces, skill manifests, executable discovery and scoped calls. Availability can change. No global settings, software installs, new accounts, paid generation or customer data access. Model effort was not exposed to this session. Local outputs below are relative to output/astra.
 
 |Capability and version if exposed|Access and task|Result or reason for non-use|

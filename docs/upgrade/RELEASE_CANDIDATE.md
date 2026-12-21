@@ -1,8 +1,14 @@
 # PhoneProof 1.0.1 • internal release packet
 
-**Hold distribution.** Use branch codex/astra-readiness. Android source at 53687dd. Resolve the exact local tip with `git rev-parse HEAD` and review `git diff de9d919...HEAD` before handoff. No push, DNS change, deployment, paid service, customer transaction, publishing or change to live prices.
+**Direct 1.0.1 published on owner request.** Android source at 53687dd, [release revision](https://github.com/ahmadalihamza/phone-Proof/commit/c7368d76ce096c6e0819ec92a44e0edb2da47c01), [CI passed](https://github.com/ahmadalihamza/phone-Proof/actions/runs/50744871011). Release metadata commit c0058b2 was pushed to codex/astra-readiness and codex/shop-platform. No DNS changes, paid services, real transactions, changes to prices or Play submission.
 
-## Provenance
+The [Direct APK](https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.1/app-direct.apk) is 70,522,137 bytes, code 2, SHA-256 `2cce26aaa128d88d444166c097d7e25475b176d14121404e422225bcfddbabe3`. GitHub reported the same digest. Verified matching prior Direct signer, package name, API 29 minimum, target 36, four ABIs and 10 aligned libraries. A real in-place 1.0.0 upgrade with saved reports remains unverified. The installed owner Direct package was left alone. Copy at output/astra/rc-1.0.1/PhoneProof-Direct-1.0.1.apk.
+
+Cloudflare Pages phoneproof-direct reported success. All three HTTPS names phoneoof.site, www.phoneoof.site and phoneproof-direct.pages.dev returned 200 and the new APK link and checksum. Prior Pages deployment 4d6e1e17 remains the rollback reference.
+
+Northflank combined service phoneproof-api built revision c0058b2da8b17be73e4760f9252512144c3f02ad as steep-pen-1511. Deployment completed 11:55 PKT on 21 Dec 2026. Initial 503s during rollout cleared. All three dashboard routes and readiness returned 200, and all six JavaScript and CSS assets matched source after normalizing line endings. [Deployment branch CI](https://github.com/ahmadalihamza/phone-Proof/actions/runs/50746194385) passed. The public download independently matched the local SHA-256. Authenticated workflows were exercised only on disposable data.
+
+## Pre-release baseline and rollback references
 
 - [Repository](https://github.com/ahmadalihamza/phone-Proof) · [base run](https://github.com/ahmadalihamza/phone-Proof/actions/runs/49724579457) passed · [older run](https://github.com/ahmadalihamza/phone-Proof/actions/runs/49816528802) failed Android and backend jobs, PostgreSQL succeeded. [Existing PR 1](https://github.com/ahmadalihamza/phone-Proof/pull/1) is a separate workstream. Review overlap and hosting triggers before push.
 - [Public site](https://phoneoof.site/) and [Direct download](https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.0/app-direct.apk) stay at 1.0.0 code 1. The original local artifact matched the published digest. SHA-256 `e4cdfff4f31f9848c9b57c6195a8ce79879ca70be9ece098364160cdb8c4f180`. Direct signer SHA-256 `bff845dd1caefb9f248e02384802e3623ef36d79f94ace4ba111d4e1d702e462`. Package pk.phoneproof.app.direct, API 29–36 (minimum and target). Signature and native alignment checks in output/astra/direct-original.json. Tag direct-1.0.0 points to 2404411. The exact build source is unproven. Keep the prior binary and tag intact.
