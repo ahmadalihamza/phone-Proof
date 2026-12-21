@@ -330,7 +330,7 @@ button:disabled {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit,minmax(220px,1fr));
+  grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr));
   gap: 14px;
 }
 
@@ -378,8 +378,8 @@ dialog label {
   padding: 8px;
 }
 
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
-  outline: 3px solid #70a0ef;
+:focus-visible {
+  outline: 3px solid #145ab5;
   outline-offset: 2px;
 }
 
@@ -445,9 +445,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
   #session {
     margin: 0;
     padding: 0;
-    position: absolute;
-    top: 12px;
-    right: 14px;
+    grid-column: 2;
+    grid-row: 1;
   }
   #identity {
     display: none;
@@ -456,7 +455,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
     padding: 22px 14px;
   }
   .stats {
-    grid-template-columns: repeat(2,1fr);
+    grid-template-columns: repeat(2,minmax(0,1fr));
   }
   .card {
     padding: 14px;
@@ -495,7 +494,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
   }
   tbody td {
     display: grid;
-    grid-template-columns: minmax(85px, 1fr) 2fr;
+    grid-template-columns: minmax(72px,1fr) minmax(0,2fr);
     gap: 12px;
     align-items: start;
     border: 0;
@@ -659,3 +658,47 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible {
 .admin-dashboard .proof{display:block;width:100%;max-height:52vh;object-fit:contain;background:#edf1f5;border-radius:12px;margin:12px auto}
 .admin-dashboard dialog{max-height:92dvh;overflow:auto}
 @media(max-width:850px){.admin-dashboard .nav-section{display:none}}
+
+/* Keep action targets usable in narrow workspaces and zoomed browsers. */
+nav a,button,.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+nav a { justify-content: flex-start; flex:none; }
+header > *, .buttons > *, .filters > *, .stat, .badge, dialog, .card, nav, .grid > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stat b { font-size: clamp(1.25rem,2.6vw,2rem); }
+.filters > label, .badge { max-width: 100%; }
+.product-site main { overflow-wrap: anywhere; }
+.product-site footer a { padding-block: 10px; }
+nav a:focus-visible { outline-offset: -3px; }
+aside a:focus-visible, aside button:focus-visible { outline-color: #ffcb6a; }
+aside nav a { width: 100%; }
+.skip:focus { z-index: 2; }
+.signin > button { width: 100%; margin-bottom: 8px; }
+.signin input,dialog input,textarea,select { font-size: 1rem; min-height: 44px; }
+.muted:empty { display:none; }
+#work:focus { outline-offset:-4px; }
+@media(max-width:900px) {
+  .account-bar { gap: 8px; }
+}
+@media(max-width:760px) {
+  nav a,aside nav a { width:auto; flex:none; }
+  .layout aside { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+  aside #workspace { grid-column:1; }
+  aside nav { grid-column:1/-1; }
+  .stat { padding:12px; }
+  .stat b { font-size:1.25rem; }
+  dialog { padding:16px; }
+  .buttons > *, .filters > * { min-width:0; }
+}
+@media(max-width:560px) {
+  .filters label { width:100%; }
+  .signin { padding:14px; }
+}

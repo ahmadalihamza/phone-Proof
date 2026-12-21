@@ -81,34 +81,47 @@ function inspections(root) {
 }
 
 async function reports(root) {
-  const rows = await request("reports");
-  const reportRows = rows.map(r => {
-    const p = r.payload || {};
-    const scoreBox = (p.overall && p.overall.score !== null && p.overall.score !== undefined) ? p.overall : (p.score || {});
-    const val = scoreBox.score ?? scoreBox.functional_score ?? "—";
-    const grade = p.score?.coverage_percent < (r.condition_min_coverage ?? 70)
-      ? "Insufficient evidence" : scoreBox.grade ? `Grade ${scoreBox.grade}` : "—";
-    const actions = group(link("Download PDF", "/api/v1/reports/" + r.id + "/pdf", "button"));
-    if (r.verification_url) {
-      actions.append(link("Verify online", r.verification_url, "button quiet"));
-      if (navigator.clipboard) {
-        const status = el("span", "", "muted");
-        actions.append(button("Copy link", async () => {
-          await navigator.clipboard.writeText(r.verification_url);
-          status.textContent = "Copied.";
-        }), status);
-      }
-    }
-    return [
-      `${p.device?.manufacturer || ""} ${p.device?.model || "Phone"}`.trim(),
-      `${val}/100 · ${grade}`,
-      badge(r.status),
-      when(p.finalized_at),
-      actions,
-    ];
+  // Old servers return only the first 100 reports even when given an offset.
+  let firstId;
+  return paged(root, {
+    title: "Signed inspection reports", limit: 100,
+    headings: ["Device", "Score", "Status", "Finalized", "Actions"],
+    empty: "No signed reports yet.",
+    fetch: async params => {
+      const rows = await request("reports?limit=100&" + params);
+      if (params.get("offset") === "0") firstId = rows[0]?.id;
+      else if (firstId && firstId === rows[0]?.id) throw Error("This server only shows the latest 100 reports.");
+      return rows;
+    },
+    row: reportRow,
   });
-  root.append(panel("Signed inspection reports",
-    table(["Device", "Score", "Status", "Finalized", "Actions"], reportRows, "No signed reports yet.")));
+}
+
+function reportRow(r) {
+  const p = r.payload || {};
+  const scoreBox = (p.overall && p.overall.score !== null && p.overall.score !== undefined) ? p.overall : (p.score || {});
+  const val = scoreBox.score ?? scoreBox.functional_score;
+  const grade = p.score?.coverage_percent < (r.condition_min_coverage ?? 70)
+    ? "Insufficient evidence" : scoreBox.grade ? `Grade ${scoreBox.grade}` : "—";
+  const actions = group(link("Download PDF", "/api/v1/reports/" + r.id + "/pdf", "button"));
+  if (r.verification_url) {
+    actions.append(link("Verify online", r.verification_url, "button quiet"));
+    if (navigator.clipboard) {
+      const status = el("span", "", "muted");
+      status.setAttribute("role", "status");
+      actions.append(button("Copy link", async () => {
+        await navigator.clipboard.writeText(r.verification_url);
+        status.textContent = "Copied.";
+      }), status);
+    }
+  }
+  return [
+    `${p.device?.manufacturer || ""} ${p.device?.model || "Phone"}`.trim(),
+    val == null ? "No score" : `${val}/100 · ${grade}`,
+    badge(r.status),
+    when(p.finalized_at),
+    actions,
+  ];
 }
 
 async function billing(root) {
@@ -275,7 +288,7 @@ async function payments(root) {
     const actions = group();
     if (t.status === "PENDING") {
       if (["safepay", "creem", "creem_live"].includes(t.provider)) {
-        actions.append(button(t.provider === "creem_live" ? "Open Creem checkout" : "Open test checkout", async () => {
+        actions.append(button(t.provider === "creem_live" ? "Open Creem checkout" : t.provider === "safepay" ? "Open Safepay" : "Open test checkout", async () => {
           const res = await request("payments/" + t.id + "/checkout-url", {});
           if (res.checkout_url) {
             location.assign(res.checkout_url);
@@ -301,7 +314,7 @@ async function payments(root) {
     return [
       t.plan_snapshot?.name || label(t.kind),
       `${t.currency} ${t.amount}`,
-      t.provider === "development" ? "Sandbox" : label(t.provider),
+      t.provider === "development" ? "Sandbox" : t.provider === "creem" ? "Creem Test Mode" : label(t.provider),
       badge(t.status),
       when(t.created_at),
       actions,
@@ -377,7 +390,7 @@ export async function renderUser(page, root, user) {
   if (page === "profile") return profile(root, user);
   const tickets = await request("account/tickets");
   root.append(
-    panel("Contact PhoneProof", form([
+    panel("Contact PhoneProof", el("p", "Include the step and error message. Keep passwords and payment details private.", "muted"), form([
       field("kind", "Request", {choices: [["SUPPORT", "Support"], ["ACCOUNT_REMOVAL", "Account removal"]]}),
       field("message", "Message", {type: "textarea", minLength: 2, maxLength: 500}),
     ], "Send request", async d => {

@@ -63,7 +63,7 @@ export function stats(items) {
 }
 export function activityChart(rows) {
   const wrap=el("div",null,"bars");
-  if(!rows.length) return el("p","No inspections in this period.","empty");
+  if(!rows.some(item=>item.inspections>0)) return el("p","No inspections in this period.","empty");
   const max=Math.max(...rows.map(x=>x.inspections));
   for (const item of rows) {
     const row=el("div",null,"bar"), meter=el("meter");
@@ -103,6 +103,9 @@ export function table(headings, rows, empty = "No records yet.") {
       td.append(value instanceof Node ? value : String(value ?? "—"));
     });
   });
+  wrap.tabIndex=0;
+  wrap.setAttribute("role","region");
+  wrap.setAttribute("aria-label",headings.filter(Boolean).join(", "));
   wrap.append(t); return wrap;
 }
 export function field(name, caption, options = {}) {
@@ -136,20 +139,48 @@ export function decide(title, caption, fn, reason = false) {
 export const refresh = () => window.portalRefresh();
 export function paged(root, opts) {
   const box=panel(opts.title || ""), list=el("div");
-  let offset=0, filters={}, sequence=0;
-  const apply = async () => {
-    const turn=++sequence, rows=await opts.fetch(new URLSearchParams({...filters,offset}));
-    if (sequence!==turn) return;
-    list.replaceChildren(table(opts.headings,rows.map(opts.row),opts.empty));
-    const controls=[];
-    if(offset) controls.push(button("Previous",async()=>{offset=Math.max(0,offset-opts.limit);await apply();}));
-    if(rows.length===opts.limit) controls.push(button("Next",async()=>{offset+=opts.limit;await apply();}));
-    if(controls.length) list.append(group(...controls));
-  };
-  if(opts.fields?.length) box.append(form(opts.fields,"Filter",async data=>{
-    filters=Object.fromEntries(Object.entries(data).filter(([,v])=>v));offset=0;await apply();
-  }));
-  box.append(list);root.append(box);return apply();
+  const range=el("p", "", "muted");
+  range.setAttribute("role","status");
+  range.tabIndex=-1;
+  let sequence=0;
+  async function apply(offset, filters) {
+    const turn=++sequence;
+    list.setAttribute("aria-busy","true");
+    try {
+      const rows=await opts.fetch(new URLSearchParams({...filters,offset}));
+      if (sequence!==turn) return;
+      // Do not discard the last page when an exact multiple fills its final batch.
+      if(offset && !rows.length) {
+        range.textContent="No more results.";
+        list.querySelector(".next-page")?.remove();
+        range.focus();
+        return;
+      }
+      const result=table(opts.headings,rows.map(opts.row),opts.empty);
+      range.textContent=rows.length ? ("Showing "+(offset+1)+"–"+(offset+rows.length)) : "";
+      list.replaceChildren(result);
+      const controls=[];
+      if(offset) controls.push(button("Previous",()=>apply(Math.max(0,offset-opts.limit),filters)));
+      if(rows.length===opts.limit) controls.push(button("Next",()=>apply(offset+opts.limit,filters),"quiet next-page"));
+      if(controls.length) list.append(group(...controls));
+      if(turn>1 && rows.length)range.focus();
+    } catch(error) {
+      if(turn===sequence) throw error;
+    } finally {
+      if(turn===sequence)list.setAttribute("aria-busy","false");
+    }
+  }
+  if(opts.fields?.length) {
+    // An empty option means "All" on a list filter and is valid on submission.
+    for(const wrapper of opts.fields) {
+      const select=wrapper.querySelector("select");
+      if(select?.querySelector('option[value=""]'))select.required=false;
+    }
+    const filters=form(opts.fields,"Filter",data=>apply(0,Object.fromEntries(Object.entries(data).filter(([,v])=>v))));
+    filters.append(button("Clear filters",()=>{filters.reset();return apply(0,{});}));
+    box.append(filters);
+  }
+  box.append(range,list);root.append(box);return apply(0,{});
 }
 export async function showInspection(path, shop, userMode = false) {
   const data=await request(path), score=data.score;
@@ -160,12 +191,25 @@ export async function showInspection(path, shop, userMode = false) {
     items.push(stats([["Coverage",score.coverage_percent+"%"],[limited ? "Observed score" : "Functional score",score.functional_score ?? "—"]]));
     items.push(el("p",limited ? "Insufficient evidence" : "Scoring rule v"+score.rule_version,"muted"));
     if(score.critical_failures.length)items.push(el("p","Critical issues · "+score.critical_failures.length,"error"));
-    const checks=data.checks.map(c=>{
+  }
+  if(data.checks?.length || score) {
+    const checks=(data.checks || []).map(c=>{
       const name=el("div",c.title || c.id);
       if(c.title && c.title!==c.id) name.append(el("small",c.id,"check-id"));
       return [name,badge(c.status)];
     });
-    items.push(table(["Check","Result"],checks,"No results have synced yet."));
+    const results=el("div");
+    const search=field("query","Find a check",{type:"search",required:false});
+    const input=search.querySelector("input");
+    const show=()=>{
+      const q=input.value.trim().toLowerCase();
+      const filtered=checks.filter(row=>row.some(cell=>cell.textContent.toLowerCase().includes(q)));
+      results.replaceChildren(table(["Check","Result"],filtered,q?"No matching checks.":"No results have synced yet."));
+    };
+    input.addEventListener("input",show);
+    show();
+    if(checks.length>5)items.push(search);
+    items.push(results);
   }
   if (data.report) {
     items.push(el("p","Report "+data.report.id));

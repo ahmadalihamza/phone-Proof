@@ -31,7 +31,7 @@ function invitation(root) {
       el("p","On the phone, open the inspection menu and choose Share with a shop."),
       group(button("Check connection",()=>showInspection("shop/sessions/"+v.id,true)),link("View sessions","#sessions","button quiet")));
   },"");
-  body.append(el("p","Create a single-use code for one inspection."),make);root.append(body);
+  body.append(el("p","Ask the owner before sharing. Create a single-use code for one inspection."),make);root.append(body);
 }
 function listSessions(root,reports) {
   const fields=[field("q","Device or session ID",{required:false}),field("start","From",{type:"date",required:false}),field("end","To",{type:"date",required:false})];
@@ -108,7 +108,7 @@ export async function renderShop(page,root,user,shop) {
   if(page==="profile")return profile(root,user,shop);
   if(page==="support") {
     const tickets=await request("account/tickets");
-    root.append(panel("Contact PhoneProof",form([field("kind","Request",{choices:[["SUPPORT","Support"],["ACCOUNT_REMOVAL","Account removal"]]}),field("message","Message",{type:"textarea",minLength:2,maxLength:500})],"Send request",async d=>{await request("account/tickets",d);await refresh();notice("Request sent.");})),
+    root.append(panel("Contact PhoneProof",el("p","Include the step and error message. Leave out customer details, passwords and payment data.","muted"),form([field("kind","Request",{choices:[["SUPPORT","Support"],["ACCOUNT_REMOVAL","Account removal"]]}),field("message","Message",{type:"textarea",minLength:2,maxLength:500})],"Send request",async d=>{await request("account/tickets",d);await refresh();notice("Request sent.");})),
       panel("My requests",table(["Request","Message","Reply"],tickets.map(t=>[badge(t.kind),t.message,t.resolution || "Awaiting reply"]),"No support requests.")));return;
   }
   if(!shop || shop.status!=="APPROVED")return application(root,shop);

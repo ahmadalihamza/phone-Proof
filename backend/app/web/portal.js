@@ -92,6 +92,11 @@ async function render() {
       return section?[el("span",section,"nav-section"),a]:[a];
     }));
   } else nav.replaceChildren(...navItems);
+  const active=nav.querySelector("[aria-current]");
+  if(active && nav.scrollWidth>nav.clientWidth) {
+    const dx=active.getBoundingClientRect().left-nav.getBoundingClientRect().left;
+    if(dx<0 || dx+active.offsetWidth>nav.clientWidth)nav.scrollLeft+=dx-12;
+  }
   const root=byId("content"), view=el("div");
   title(all[page]);byId("context").textContent=admin?"Platform administration":userPortal?"Personal account":(shop?.name || "Shop workspace");
   byId("actions").replaceChildren();
@@ -108,17 +113,48 @@ async function render() {
 }
 async function start() {
   const turn=++generation;
-  try { identity=await request("auth/me"); }
-  catch(error) {if(error.status===401){identity=null;return login();}throw error;}
+  let current, profile;
+  try {
+    current=await request("auth/me");
+    if(!admin && !userPortal)profile=(await request("shop/profile")).shop;
+  }
+  catch(error) {
+    if(turn!==generation)return;
+    if(error.status===401){identity=null;return login();}
+    throw error;
+  }
   if(turn!==generation)return;
+  identity=current;shop=profile;
   byId("session").hidden=false;byId("identity").textContent=identity.display_name || identity.email;
   if(admin && identity.role!=="system_admin") {
+    identity=null;
     byId("nav").replaceChildren();byId("actions").replaceChildren();title("Administrator access required");
     byId("content").replaceChildren(link("Open my account","/user","button"));byId("content").setAttribute("aria-busy","false");return;
   }
-  if(!admin && !userPortal)shop=(await request("shop/profile")).shop;
-  if(turn===generation)await render();
+
+  await render();
 }
 window.portalRefresh=render;window.portalStart=start;
-window.addEventListener("hashchange",handle(async()=>{close();notice();await render();}));
-start().catch(error=>{byId("content").setAttribute("aria-busy","false");notice(error.message,true);byId("actions").replaceChildren(button("Try again",start));});
+// Keep the current route and unsaved form state when skipping navigation.
+document.querySelector(".skip").addEventListener("click",event=>{
+  event.preventDefault();
+  byId("work").focus();
+});
+window.addEventListener("hashchange",handle(async()=>{
+  close();notice();
+  if(identity) {
+    byId("work").focus();
+    await render();
+  }
+}));
+start().catch(error=>{
+  const root=byId("content");
+  root.setAttribute("aria-busy","false");
+  if(root.querySelector("form")) {
+    notice(error.message,true);
+    byId("actions").replaceChildren(button("Try again",start));
+  } else {
+    title("Connection problem");
+    root.replaceChildren(panel("Couldn’t open your workspace",el("p",error.message),button("Try again",start)));
+  }
+});

@@ -1,0 +1,9 @@
+/download /index.html 200
+/user https://http--phoneproof-api--2lsx9bz6l89b.code.run/user 302
+/admin https://http--phoneproof-api--2lsx9bz6l89b.code.run/admin 302
+/shop https://http--phoneproof-api--2lsx9bz6l89b.code.run/shop 302
+/support https://http--phoneproof-api--2lsx9bz6l89b.code.run/support 302
+/terms https://http--phoneproof-api--2lsx9bz6l89b.code.run/terms 302
+/privacy https://http--phoneproof-api--2lsx9bz6l89b.code.run/privacy 302
+/pricing https://http--phoneproof-api--2lsx9bz6l89b.code.run/pricing 302
+/delete-account https://http--phoneproof-api--2lsx9bz6l89b.code.run/delete-account 302

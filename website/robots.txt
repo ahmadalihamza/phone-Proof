@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /shop
+Disallow: /user
+Sitemap: https://phoneoof.site/sitemap.xml
