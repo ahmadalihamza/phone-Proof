@@ -15,3 +15,8 @@
 - Backend (backend/) run python -m ruff check app tests and python -m pytest -q. Check auth, privacy, tenant denial, replay, concurrency, migration and restoration on disposable stores. Never aim tests at production.
 - Web run python tools/verify_android_backend.py --browser-only with a supported local browser. Check mobile layout, keyboard, errors, role isolation, APK checksum and links.
 - Review git diff, git diff --cached and git diff --check for unrelated edits, sensitive material, regressions, maintainability and rollback. Get independent review before release.
+
+## Current acceptance scope
+- Read docs/upgrade/PROGRESS.md, ACCEPTANCE_MATRIX.md and RELEASE_CANDIDATE.md before resuming the Astra work. Preserve existing user edits listed in the ledger.
+- The owner excluded camera and microphone tests. Do not use blanket device suites, automated grants or HardwareAcceptanceTest. Use the selected class list and verify isolated fixture package IDs before installation. Keep Direct data untouched.
+- Use -Candidate when running tools/build-staging.ps1 for local review. Never overwrite the published 1.0.0 artifact or change website checksums before explicit distribution approval.
