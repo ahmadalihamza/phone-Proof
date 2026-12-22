@@ -19,7 +19,7 @@ android {
         buildConfigField("boolean", "PLAY_DISTRIBUTION", "false")
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
+        versionCode = 3
         versionName = providers.gradleProperty("phoneproofVersionName").get()
         manifestPlaceholders["appLabel"] = "PhoneProof"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

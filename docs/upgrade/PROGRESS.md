@@ -1,6 +1,12 @@
 # Astra upgrade ledger
 
-Latest checkpoint 21 Dec 2026, 11:56 PKT. Owner requested deployment. Direct 1.0.1, the Cloudflare website and all three Northflank portals are live. See RELEASE_CANDIDATE.md for hashes and rollback references. The status below describes earlier phases. Resume with a disposable signed upgrade test, independent review and private object storage readiness. Keep the owner's installed Direct app untouched.
+22 Dec 2026 PKT • codex/verified-downloads. Website and dashboard commit e8daf4d published on owner request. The free Cloudflare Pages deployment serves signed Direct 1.0.1 through integrity-checked parts. Keep the prior deployment available for rollback. Northflank served the updated user summary, admin review queue and shared session handling after a manual build from codex/shop-platform. Prior revision c0058b2. The CLI returned 401, so the owner-authorized Chrome profile was used. No change to plans, DNS, account roles or payments.
+
+Android 1.0.2 (code 3) is a separate candidate. LocalReportsScreen shows per-inspection Room sync state, local dates and a sync action. No database changes. Before publishing, check local, pending, blocked, acknowledged and finalized states on an isolated device and verify an in-place signed upgrade. Keep camera and microphone excluded. Do not replace the website manifest or APK without distribution approval.
+
+The [dashboard revision CI](https://github.com/ahmadalihamza/phone-Proof/actions/runs/50995816266) passed Android, dashboards and PostgreSQL. Strict dependency audit stopped the backend job on Pillow 13.0.0, CVE-2026-137940. PyPI reported no fixed version at review. No direct ImageMath use found in backend/app. Keep the strict check and recheck the [maintainer advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) before release.
+
+Previous checkpoint 21 Dec 2026, 11:56 PKT. Owner requested deployment. Direct 1.0.1, the Cloudflare website and all three Northflank portals are live. See RELEASE_CANDIDATE.md for hashes and rollback references. The status below describes earlier phases. Resume with a disposable signed upgrade test, independent review and private object storage readiness. Keep the owner's installed Direct app untouched.
 
 Started 2026-12-21 10:28 PKT on codex/astra-readiness at de9d919. Local 634b0e2 has identical tracked tree 4b72e39. Preserve pre-existing DEVELOPMENT_STATUS changes, website/, local_postgres.py and ASAAN_PAY_LIVE_APPLICATION.md. Direct tag points to 2404411, not this tree. Do not rewrite.
 Phase 0. Git recovery, safe baseline, inventory and ownership. Registry preservation and workflow inventory exit 0 (376/326/61), Ruff clean. Full suites in progress.

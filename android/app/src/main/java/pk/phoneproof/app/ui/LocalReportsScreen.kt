@@ -71,7 +71,13 @@ private fun LocalReportsContent(vm:InspectionViewModel,activity:Activity,onResum
     }
 
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=24.dp,vertical=20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        item { ScreenHeading("On this phone") }
+        item {
+            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { ScreenHeading("On this phone") }
+                if(visible.any { it.ownerId != null })
+                    TextButton(onClick={ vm.sync() }, enabled=busy==null) { Text("Sync results") }
+            }
+        }
         if(visible.isEmpty())item {
             QuietCard {
                 Text("No inspections yet",style=MaterialTheme.typography.titleLarge)
@@ -82,9 +88,36 @@ private fun LocalReportsContent(vm:InspectionViewModel,activity:Activity,onResum
             val snapshot=saved[inspection.id]
             val payload=snapshot?.let { runCatching { JSONObject(it.payload) }.getOrNull() }
             val device=runCatching { JSONObject(inspection.profile).getJSONObject("device") }.getOrNull()
+            val results by remember(inspection.id) { vm.db.dao().observeResults(inspection.id) }
+                .collectAsState(initial=null)
+            val localTime = remember(inspection.createdAt) {
+                runCatching {
+                    java.time.Instant.parse(inspection.createdAt).atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy · h:mm a"))
+                }.getOrDefault(inspection.createdAt)
+            }
             QuietCard {
                 Text(device?.optString("model")?.takeIf { it.isNotBlank() }?:"Phone inspection",style=MaterialTheme.typography.titleLarge)
-                Text(inspection.createdAt.take(16).replace('T',' '),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(localTime,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                results?.let { rows ->
+                    val pending=rows.count { !it.synced }
+                    val blocked=inspection.syncError!=null || rows.any { it.syncError!=null }
+                    val status=when {
+                        blocked -> "Sync needs attention"
+                        rows.isEmpty() -> "No results recorded"
+                        inspection.ownerId==null -> "Saved on phone"
+                        pending>0 -> "$pending awaiting sync"
+                        !inspection.serverCreated -> "Awaiting sync"
+                        else -> "All results synced"
+                    }
+                    Surface(shape=MaterialTheme.shapes.medium,color=when {
+                        blocked -> MaterialTheme.colorScheme.errorContainer
+                        pending>0 || rows.isEmpty() -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> MaterialTheme.colorScheme.secondaryContainer
+                    }) {
+                        Text(status,Modifier.padding(horizontal=12.dp,vertical=6.dp),style=MaterialTheme.typography.labelLarge)
+                    }
+                }
                 Text(if(inspection.serverFinalized)"Cloud finalized · Local copy" else if(snapshot==null)"Inspection in progress" else "Saved local summary",style=MaterialTheme.typography.labelLarge)
                 if(payload!=null)Text("${payload.optInt("problems")} need attention · ${payload.optInt("unverified")} unverified",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
