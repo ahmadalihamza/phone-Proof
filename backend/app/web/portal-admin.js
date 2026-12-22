@@ -14,7 +14,12 @@ function shopActions(s) {
 async function overview(root) {
   const [counts,base,p,shops,audit,activity]=await Promise.all([request("admin/transfers/summary"),request("admin/overview"),request("admin/platform"),
     request("admin/shops?status=PENDING"),request("admin/audit"),activityPanel("admin/activity")]);
-  root.append(panel("Easypaisa",link((counts.PENDING || 0)+" awaiting review →","#transfers","button")),
+  const queue = el("section",null,"review-queue");
+  queue.append(el("h2","Review queue"),
+    link("Easypaisa · "+(counts.PENDING || 0)+" awaiting review →","#transfers","button"),
+    link("Shop applications · "+(p.shop_states.PENDING || 0),"#shops","button quiet"),
+    link("Find an inspection","#inspections","button quiet"));
+  root.append(queue,
     stats([["Registered accounts",base.users],["Signed in · last 30 days",base.recently_signed_in_users],["Active subscriptions",base.active_subscriptions],["Shared & personal inspections",base.inspections],["Signed reports",base.signed_reports],["Shops awaiting review",p.shop_states.PENDING || 0]]),
     panel("Applications awaiting review",table(["Shop","City","Submitted","Review"],shops.slice(0,5).map(s=>[s.name,s.city,when(s.created_at),shopActions(s)]),"All applications have been reviewed.")),
     activity,

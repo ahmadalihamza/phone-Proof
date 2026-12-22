@@ -33,6 +33,15 @@ async function overview(root) {
   const accessSummary = sub
     ? `${sub.reports_remaining} / ${sub.report_limit}`
     : `${ent.remaining} (${label(ent.source)})`;
+  const latest = data.recent_inspections[0];
+  if (latest) {
+    const recent = el("section",null,"latest-phone");
+    const info = el("div");
+    info.append(el("small","Latest synced inspection"),el("h2",latest.model || "Android phone"),
+      el("span",when(latest.created_at)+" · "+label(latest.status)));
+    recent.append(info,button("View results",()=>showInspection("account/inspections/"+latest.id,false,true)));
+    root.append(recent);
+  }
   root.append(stats([
     ["Inspections", data.stats.inspections],
     ["Signed reports", data.stats.finalized_reports],
@@ -47,7 +56,7 @@ async function overview(root) {
       group(link("Manage subscription", "#billing", "button quiet")),
     ));
   } else {
-    root.append(panel("Entitlement status",
+    root.append(panel("Report access",
       el("p", ent.source === "monthly_free"
         ? `${ent.remaining} of ${ent.monthly_limit} free reports left · Resets ${when(ent.resets_at)}`
         : ent.verification_required ? "Verify your email for monthly free reports."
@@ -61,7 +70,8 @@ async function overview(root) {
     table(["Device", "Scope", "Status", "Started", ""], data.recent_inspections.map(inspectionRow), "No inspections synced from your phone yet.")));
   if (data.stats.pending_transactions > 0 || data.stats.unread_notices > 0) {
     root.append(panel("Action items",
-      el("p", `${data.stats.pending_transactions} pending payment(s) · ${data.stats.unread_notices} unread notification(s).`),
+      el("p", [data.stats.pending_transactions && `Pending payments · ${data.stats.pending_transactions}`,
+        data.stats.unread_notices && `Unread notifications · ${data.stats.unread_notices}`].filter(Boolean).join("   ")),
       group(link("Check payments", "#payments", "button quiet"), link("Notifications", "#profile", "button quiet"))));
   }
 }

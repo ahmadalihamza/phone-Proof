@@ -9,7 +9,8 @@ byId("workspace").textContent=area+" dashboard";
 byId("close-dialog").onclick=close;
 byId("logout").onclick=handle(async()=>{
   await request("/web/auth/logout",{});
-  identity=null;shop=null;location.hash="";await start();notice("Signed out.");
+  identity=null;shop=null;history.replaceState(null,"",location.pathname);await start();
+  if(!identity)notice("Signed out.");
 });
 function title(value) {
   byId("title").textContent=value;document.title=value+" · PhoneProof "+area;
@@ -108,6 +109,9 @@ async function render() {
   } catch(error) {
     if(turn!==generation)return;
     if(error.status===401){identity=null;await login();notice("Your session expired. Sign in again.",true);return;}
+    if(admin && error.status===403 && error.message==="Administrator role required"){
+      identity=null;showSignedOut();await start();return;
+    }
     root.replaceChildren(panel("Couldn’t load this view",el("p",error.message),button("Try again",start)));
   } finally {if(turn===generation)root.setAttribute("aria-busy","false");}
 }
@@ -124,12 +128,15 @@ async function start() {
     throw error;
   }
   if(turn!==generation)return;
-  identity=current;shop=profile;
+  identity=current;shop=profile;notice();
   byId("session").hidden=false;byId("identity").textContent=identity.display_name || identity.email;
   if(admin && identity.role!=="system_admin") {
     identity=null;
     byId("nav").replaceChildren();byId("actions").replaceChildren();title("Administrator access required");
-    byId("content").replaceChildren(link("Open my account","/user","button"));byId("content").setAttribute("aria-busy","false");return;
+    byId("content").replaceChildren(panel("Personal session active",
+      el("p","Open Admin in a private window to keep both accounts signed in."),
+      group(button("Administrator sign-in",()=>login()),link("Open my account","/user","button quiet"))));
+    byId("content").setAttribute("aria-busy","false");return;
   }
 
   await render();

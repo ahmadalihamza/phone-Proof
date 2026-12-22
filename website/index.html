@@ -25,10 +25,12 @@
     <div>
       <h1>Check the phone<br>before you buy.</h1>
       <p>Trace the screen, try both cameras and check the battery readings. Review each result with the seller.</p>
-      <a class="button" href="https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.1/app-direct.apk">
+      <a id="get-apk" class="button" href="https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.1/app-direct.apk">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" stroke="currentColor" stroke-width="2" fill="none"><path d="M12 2v13m-6-6 6 6 6-6M4 16v5h16v-5"/></svg>
         Download Android APK
       </a>
+      <progress hidden id="download-progress" aria-label="Download progress"></progress>
+      <div role="status" id="download-status"></div>
       <small>Direct 1.0.1 · 67.3 MiB · Android 10+</small>
       <a href="#install">How to install and verify</a>
     </div>
@@ -44,8 +46,9 @@
       <details id="install">
         <summary>How do I install the APK?</summary>
         <ol>
-          <li>Download PhoneProof Direct from this site. The file is hosted on GitHub.</li>
-          <li>Compare the file’s SHA-256 with the value below. On Windows, run <code>Get-FileHash .\app-direct.apk</code> in its folder. Stop if the values differ.</li>
+          <li>Choose Download Android APK. When verification finishes, tap Save APK.</li>
+          <li>If Android says the package is invalid, keep your installed app. Download again and open the newest PhoneProof file.</li>
+          <li>For a manual check, compare the file’s SHA-256 with the value below. Stop if the values differ.</li>
           <li>Open the APK on Android. If prompted, allow this browser to install apps for this download, then revoke that permission.</li>
           <li>For updates, install over the same Direct edition to keep your local records.</li>
         </ol>

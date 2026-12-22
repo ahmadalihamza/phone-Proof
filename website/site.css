@@ -16,6 +16,9 @@ p {max-width:50ch}
 small {display:block;color:#b9e6d4;font-size:.9rem;margin-bottom:1rem}
 .button {width:fit-content;background:#a7f1c9;color:#103c32;font-weight:700;text-decoration:none;border-radius:12px;padding:15px 21px;margin:1.8rem 0 .75rem;gap:.7rem;flex-wrap:nowrap}
 .button:hover {background:#d4fbe4}
+#download-progress { width:min(100%,21rem);accent-color:#a7f1c9 }
+#download-status { max-width:34ch; margin-bottom:.5rem; color:#fff }
+#get-apk[aria-busy=true] {cursor:progress;opacity:.85}
 .illustration {width:100%;height:auto}
 .guide {display:grid;grid-template-columns:32% 1fr;gap:9%;padding:3rem 3vw}
 details,footer {border-top:1px solid #b8cdc2}
