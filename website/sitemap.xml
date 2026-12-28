@@ -1,2 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://phoneoof.site/</loc></url></urlset>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://phoneoof.site/</loc></url>
+  <url><loc>https://phoneoof.site/pricing</loc></url>
+  <url><loc>https://phoneoof.site/support</loc></url>
+  <url><loc>https://phoneoof.site/terms</loc></url>
+  <url><loc>https://phoneoof.site/privacy</loc></url>
+  <url><loc>https://phoneoof.site/delete-account</loc></url>
+</urlset>

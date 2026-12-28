@@ -8,7 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "website"
-FILES = "index.html _headers _redirects mark.svg touch.svg site.js site.css robots.txt sitemap.xml".split()
+FILES = "index.html _headers _worker.js _routes.json mark.svg touch.svg site.js site.css robots.txt sitemap.xml".split()
 
 
 def package(apk, output):

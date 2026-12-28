@@ -52,3 +52,8 @@ Run only with owner-authorized, unlocked device and a fresh isolated package. Fi
 $classes = 'pk.phoneproof.app.InspectionUxSmokeTest,pk.phoneproof.app.OfflinePersistenceTest,pk.phoneproof.app.LocalReportPersistenceTest,pk.phoneproof.app.ReviewBitmapTest,pk.phoneproof.app.ScannerDraftStoreTest,pk.phoneproof.app.AdvancedDiagnosticAcceptanceTest'
 .tools/platform-tools/adb.exe shell am instrument --user 0 -w -r -e class $classes pk.phoneproof.app.fixture.verification.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+## 28 Dec 2026 • domain routing
+
+- node tools/test_site_gateway.mjs --live-read passed local request boundary checks and eight live upstream page reads. python tools/package_direct_site.py output/astra/remote-direct101.apk output/astra/phoneoof-domain.zip and python tools/test_direct_site.py output/astra/phoneoof-domain.zip output/astra/remote-direct101.apk passed including corruption and retry. python tools/verify_android_backend.py --browser-only --output output/astra/domain-browser exited 0 on isolated fixtures.
+- Initial Cloudflare propagation mixed old redirects and new pages. Two subsequent HTTPS passes (exit 0) verified eight pages without redirects, six versioned assets identical to source, Google enabled and anonymous auth/me 401. www/user redirected to apex/user. Chrome rendered both user and shop forms including Google. Fresh authenticated login and real payments not performed. Creem status Under Review.
