@@ -5,7 +5,7 @@ from .healthcheck import select_probe_host
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file='.env', extra='ignore')
+    model_config = SettingsConfigDict(hide_input_in_errors=True, env_file='.env', extra='ignore')
     app_env: str = 'development'
     database_url: str = 'sqlite:///./runtime/phoneproof.db'
     jwt_secret: str = ''
@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     creem_test_pro_plus_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
     creem_test_webhook_secret: str = ''
     creem_live_enabled: bool = False
+    creem_live_sales_paused: bool = True
+    creem_embedded_worker: bool = False
     creem_live_api_key: str = ''
     creem_live_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
     creem_live_pro_product_id: str = Field(default='', pattern=r'^$|^prod_[a-zA-Z0-9]+$')
@@ -97,6 +99,15 @@ class Settings(BaseSettings):
             raise ValueError('Each Creem Test Mode offer requires a distinct product')
         live_products = [product for product in (self.creem_live_product_id, self.creem_live_pro_product_id,
                          self.creem_live_pro_plus_product_id) if product]
+        if self.app_env == 'production' and (test_products or self.creem_test_api_key or self.creem_test_webhook_secret):
+            raise ValueError('Remove Creem test configuration before production')
+        if self.creem_live_enabled and not self.creem_live_sales_paused and (
+            self.public_report_base_url.rstrip('/') != 'https://phoneoof.site'
+            or self.creem_live_product_id
+            or self.creem_live_pro_product_id != 'prod_VkIzFMgVcin4JqA1gkjHI'
+            or self.creem_live_pro_plus_product_id != 'prod_2nCs0g5ixsKsVmM6ryGPYB'
+        ):
+            raise ValueError('Check the approved PhoneProof prepaid catalog and origin')
         if self.creem_live_enabled and (
             self.app_env != 'production' or not self.creem_live_api_key.startswith('creem_')
             or self.creem_live_api_key.startswith('creem_test_') or not live_products

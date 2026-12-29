@@ -41,7 +41,24 @@ def wallet_for(db,user,audience):
 
 
 def balance(db,wallet):
-    return db.scalar(select(func.coalesce(func.sum(CreditEntry.quantity),0)).where(CreditEntry.wallet==wallet))
+    return balances(db,[wallet]).get(wallet,0)
+
+
+def balances(db,wallets):
+    if settings.app_env!='production':
+        return dict(db.execute(select(CreditEntry.wallet,func.sum(CreditEntry.quantity)).where(
+            CreditEntry.wallet.in_(wallets)).group_by(CreditEntry.wallet)).all())
+    from .payment_providers import TEST_PROVIDERS
+    # A debit paid for with sandbox credits cannot become debt against future purchases.
+    # Reflect the running balance at zero without modifying historical ledger rows.
+    rows=select(CreditEntry.wallet,CreditEntry.quantity,func.sum(CreditEntry.quantity).over(
+        partition_by=CreditEntry.wallet,
+        order_by=(CreditEntry.created_at,CreditEntry.id)).label('running')).where(
+            CreditEntry.wallet.in_(wallets),
+            CreditEntry.transaction_id.is_(None) | CreditEntry.transaction_id.not_in(
+                select(Transaction.id).where(Transaction.provider.in_(TEST_PROVIDERS)))).subquery()
+    totals=select(rows.c.wallet,func.sum(rows.c.quantity),func.min(rows.c.running)).group_by(rows.c.wallet)
+    return {wallet:int(total)-min(0,int(low)) for wallet,total,low in db.execute(totals)}
 
 
 def offer_info(plan,offer):
@@ -59,7 +76,7 @@ def offers(audience:Literal['SHOP','PERSONAL']='PERSONAL',user=Depends(current_u
     return {'offers':[offer_info(p,o)|{'provider':OFFER_PROVIDERS[p.id]} if p.id in OFFER_PROVIDERS else offer_info(p,o)
                         for p,o in rows if p.id not in OFFER_PROVIDERS or (
                             configured(OFFER_PROVIDERS[p.id])
-                            and (OFFER_PROVIDERS[p.id]!='creem_live' or settings.creem_live_product_id))],
+                            and (OFFER_PROVIDERS[p.id]!='creem_live' or (settings.creem_live_product_id and not settings.creem_live_sales_paused)))],
             'sandbox':settings.app_env=='development' and settings.development_payments,
             'providers':available_providers(),
             'safepay_environment':settings.safepay_environment if safepay_configured() else None}

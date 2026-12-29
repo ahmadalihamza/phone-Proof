@@ -79,7 +79,8 @@ def is_test_term(db, sub):
 def checkout_pending(db, user):
     return db.scalar(select(Transaction.id).where(
         Transaction.user_id == user.id, Transaction.kind == 'SUBSCRIPTION_PURCHASE',
-        Transaction.status == 'PENDING').limit(1)) is not None
+        Transaction.status == 'PENDING',
+        Transaction.provider.not_in(['creem','development','safepay']) if settings.app_env=='production' else True).limit(1)) is not None
 
 
 def transfer_plans():

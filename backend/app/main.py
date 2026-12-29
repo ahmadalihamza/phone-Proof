@@ -21,6 +21,7 @@ from . import auth, google_auth, inspections, billing, billing_receipts, media, 
 from .readiness import dependency_status, ReadinessDatabase
 
 logger=logging.getLogger('phoneproof')
+logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO,format='%(message)s')
 rate_events=defaultdict(deque);rate_lock=Lock()
 RATE_SCRIPT="local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],120) end; return n"
@@ -59,13 +60,16 @@ async def lifespan(app):
                 logging.error('Account maintenance failed. Retrying.')
             await asyncio.sleep(30)
 
-    task = asyncio.create_task(maintenance()) if settings.hosted else None
+    tasks = [asyncio.create_task(maintenance())] if settings.hosted else []
+    if settings.app_env=='production' and settings.creem_live_enabled and settings.creem_embedded_worker:
+        from .reconcile_payments import watch_creem
+        tasks.append(asyncio.create_task(watch_creem()))
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         app.state.rate_redis=None
         app.state.readiness_database=None
         try:

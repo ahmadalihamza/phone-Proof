@@ -14,6 +14,7 @@ from .billing import Plan, Refund, Subscription, Transaction, Usage, entitlement
 from .shop_models import Shop, ShopSession, CreditEntry, Notice, Ticket
 from .scoring import CURRENT_RULE_VERSION
 from .config import settings
+from .payment_providers import TEST_PROVIDERS
 
 router=APIRouter(tags=['Platform operations'])
 DB=Depends(get_db,scope='function')
@@ -83,7 +84,8 @@ def my_activity(user=Depends(current_user),db=DB):
                   'reports_used':used,'reports_remaining':max(0,sub.report_limit-used)}
     inspections_total=db.scalar(select(func.count()).select_from(Inspection).where(Inspection.owner_id==user.id)) or 0
     reports_total=db.scalar(select(func.count()).select_from(Report).join(Inspection,Report.inspection_id==Inspection.id).where(Inspection.owner_id==user.id)) or 0
-    pending_tx=db.scalar(select(func.count()).select_from(Transaction).where(Transaction.user_id==user.id,Transaction.status=='PENDING')) or 0
+    pending_tx=db.scalar(select(func.count()).select_from(Transaction).where(Transaction.user_id==user.id,Transaction.status=='PENDING',
+        Transaction.provider.not_in(TEST_PROVIDERS) if settings.app_env=='production' else True)) or 0
     unread_notices=db.scalar(select(func.count()).select_from(Notice).where(Notice.user_id==user.id,Notice.seen.is_(False))) or 0
     recent=db.execute(select(Inspection,Report.id,Report.public_token,Shop.name)
         .outerjoin(Report,Report.inspection_id==Inspection.id)
@@ -188,12 +190,11 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
 
 @router.get('/admin/platform')
 def platform(user=Depends(require_admin),db=DB):
-    from .payment_providers import TEST_PROVIDERS
     # Refund.transaction_id is unique. Aggregate orders and confirmed refunds in
     # one database snapshot so a concurrent settlement cannot skew net collected.
     sales=db.execute(select(Transaction.provider,Transaction.status,Transaction.currency,
                             func.count(),func.sum(Transaction.amount),func.coalesce(func.sum(Refund.amount),0))
-        .outerjoin(Refund,(Refund.transaction_id==Transaction.id) & (Refund.status=='REFUNDED'))
+        .outerjoin(Refund,(Refund.transaction_id==Transaction.id) & (Refund.status.in_(['REFUNDED','PARTIAL'])))
         .group_by(Transaction.provider,Transaction.status,Transaction.currency)
         .order_by(Transaction.currency,Transaction.provider,Transaction.status)).all()
     totals_by_currency={

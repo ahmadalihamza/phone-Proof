@@ -1,5 +1,7 @@
 """Run periodically: python -m app.reconcile_payments --limit 100."""
 import argparse
+import asyncio
+import logging
 import json
 import time
 
@@ -11,9 +13,9 @@ from .billing import Transaction, lock_account
 from .models import User
 
 
-def run_once(limit):
+def run_once(limit, *, provider=None):
     with SessionLocal() as db:
-        ids=pending_transaction_ids(db,limit)
+        ids=pending_transaction_ids(db,limit,provider=provider)
     for transaction_id in ids:
         with SessionLocal() as db:
             if engine.dialect.name=='sqlite':db.execute(text('BEGIN IMMEDIATE'))
@@ -22,6 +24,18 @@ def run_once(limit):
             reconcile_transaction(db,transaction)
             db.commit()
     return {'checked':len(ids)}
+
+
+async def watch_creem():
+    """Single-container option. Durable pending rows survive cancellation and restart."""
+    log=logging.getLogger('phoneproof')
+    while True:
+        try:
+            result=await asyncio.to_thread(run_once,10,provider='creem_live')
+            log.info('Creem reconciliation checked=%d',result['checked'])
+        except Exception:
+            log.error('Creem reconciliation failed. Retrying next minute.')
+        await asyncio.sleep(60)
 
 
 def main(argv=None):

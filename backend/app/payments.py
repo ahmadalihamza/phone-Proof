@@ -11,6 +11,7 @@ from .auth import as_utc
 from .audit import audit
 from .billing import (Plan, Transaction, Subscription, PaymentAttempt, PaymentEvent,
                       PaymentReceipt, Usage, lock_account, subscription, serialize_transaction)
+from .config import settings
 from .db import begin_write, utcnow
 from .inspections import owned
 from .models import User
@@ -39,6 +40,8 @@ def create_checkout(db, user, data, renewal_of=None):
         if checkout_url:
             result['checkout_url'] = checkout_url
         return result
+    if data.provider == 'creem_live' and settings.creem_live_sales_paused:
+        raise HTTPException(503, 'New card payments are paused')
     plan = db.get(Plan, data.plan_id)
     if not plan or not plan.active or plan.id.startswith('ep-'):
         raise HTTPException(422, 'Plan unavailable')
@@ -72,12 +75,27 @@ def create_checkout(db, user, data, renewal_of=None):
             raise HTTPException(409, 'Wait for the pending transfer review before starting another checkout')
         active = subscription(db, user)
         pending = db.scalar(select(Transaction).where(Transaction.user_id == user.id,
-            Transaction.kind == 'SUBSCRIPTION_PURCHASE', Transaction.status == 'PENDING'))
+            Transaction.kind == 'SUBSCRIPTION_PURCHASE', Transaction.status == 'PENDING',
+            Transaction.provider.not_in(TEST_PROVIDERS) if settings.app_env=='production' else True))
+        if pending and pending.plan_id == data.plan_id and pending.provider == data.provider == 'creem_live':
+            result = serialize_transaction(pending)
+            link = checkout_url_for(db, pending, adapter)
+            if link:
+                result['checkout_url'] = link
+            return result
         if active or pending:
             raise HTTPException(409, 'An active subscription or pending subscription purchase already exists')
     snapshot = {'version': 1, 'id': plan.id, 'name': plan.name, 'price': str(plan.price),
                 'currency': plan.currency, 'report_limit': plan.report_limit,
                 'period_days': plan.period_days, 'renewal_of': renewal_of}
+    if creem_provider:
+        snapshot['product_id'] = getattr(settings,terms[3]) if terms else adapter.product_id
+        snapshot['account_id'] = user.id
+        # A read-only failure here is safe to retry. No payable session exists yet.
+        try:
+            adapter.validate_offer(snapshot['product_id'], plan.price)
+        except ProviderUnavailable:
+            raise HTTPException(503, 'Card plan unavailable. No checkout started.') from None
     if offer:
         snapshot.update(wallet=wallet_key, audience=offer.audience, amount_minor=int(plan.price*100))
     transaction = Transaction(user_id=user.id, idempotency_key=data.idempotency_key,
@@ -88,9 +106,11 @@ def create_checkout(db, user, data, renewal_of=None):
     db.flush()
     attempt = PaymentAttempt(transaction_id=transaction.id, provider=data.provider)
     db.add(attempt)
+    if creem_provider:
+        attempt.last_error = 'CREATION_UNCERTAIN'
     audit(db, user.id, 'CHECKOUT_CREATED', transaction.inspection_id,
           {'transaction_id': transaction.id, 'amount': str(transaction.amount), 'provider': transaction.provider})
-    initiate_checkout(db, user, transaction, adapter)
+    initiate_checkout(db, user, transaction, adapter, initial=True)
     result = serialize_transaction(transaction)
     checkout_url = checkout_url_for(db, transaction, adapter)
     if checkout_url:
@@ -99,10 +119,17 @@ def create_checkout(db, user, data, renewal_of=None):
 
 
 def checkout_url_for(db, transaction, adapter) -> str | None:
+    if transaction.fulfillment_status=='REVIEW_REQUIRED':
+        return None
+    if transaction.provider=='creem_live' and settings.creem_live_sales_paused:
+        return None
     if transaction.status != 'PENDING' or not transaction.provider_reference:
         return None
     attempt = db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id == transaction.id))
     if attempt and attempt.provider_reference == transaction.provider_reference and attempt.checkout_url:
+        if transaction.provider in ('creem','creem_live'):
+            from .creem import safe_checkout_url
+            return safe_checkout_url(attempt.checkout_url,adapter.mode)
         return attempt.checkout_url
     builder = getattr(adapter, 'checkout_url', None)
     if builder is None:
@@ -128,10 +155,14 @@ def resume_checkout_url(db, user, transaction) -> str:
     return url
 
 
-def initiate_checkout(db, user, transaction, adapter):
+def initiate_checkout(db, user, transaction, adapter, *, initial=False):
+    # Only the creator may POST to Creem. A committed attempt with no reference
+    # is ambiguous after a timeout/crash, even with an identical request_id.
+    if transaction.provider in ('creem','creem_live') and not initial:
+        return
     # This pending intent is the durable outbox: a crash at ANY later point leaves
     # the client key, original purchase terms and provider idempotency key intact.
-    # The reconciliation worker can initiate it even if this request never returns.
+    # Only providers guaranteeing idempotent creation can be retried by the worker.
     # This is deliberately an explicit checkout-only commit, not a change to the
     # normal request commit/rollback contract in get_db().
     db.commit()
@@ -148,18 +179,25 @@ def initiate_checkout(db, user, transaction, adapter):
         return
     try:
         create_provider_checkout(transaction, attempt, adapter)
+        if attempt.last_error=='CREATION_UNCERTAIN':
+            transaction.fulfillment_status='PENDING'
         attempt.last_error = None
     except ProviderUnavailable:
         # Do not roll back a possibly accepted payment initiation. The worker
-        # retries creation with the SAME transaction ID, then verifies settlement.
-        attempt.last_error = 'PROVIDER_UNAVAILABLE'
+        # retries only when the provider supports idempotent creation.
+        if transaction.provider in ('creem','creem_live'):
+            attempt.last_error = 'CREATION_UNCERTAIN'
+            transaction.fulfillment_status = 'REVIEW_REQUIRED'
+            audit(db,user.id,'CHECKOUT_REVIEW_REQUIRED',data={'transaction_id':transaction.id})
+        else:
+            attempt.last_error = 'PROVIDER_UNAVAILABLE'
     db.flush()
 
 
 def create_provider_checkout(transaction, attempt, adapter):
     snapshot = transaction.plan_snapshot or {}
     created = adapter.create_payment(PaymentRequest(transaction.id, transaction.amount,
-        transaction.currency, snapshot.get('name', transaction.plan_id)))
+        transaction.currency, snapshot.get('name', transaction.plan_id), snapshot.get('product_id')))
     reference = created.reference if isinstance(created, HostedCheckout) else created
     if not isinstance(reference, str) or not 1 <= len(reference) <= 100:
         raise ProviderUnavailable('Invalid provider reference')
@@ -193,6 +231,9 @@ def issue_receipt(db, transaction):
         'paid_at': as_utc(transaction.paid_at).isoformat(), 'inspection_id': transaction.inspection_id,
         'development': transaction.provider in TEST_PROVIDERS, 'document_type': 'PAYMENT_RECEIPT',
         'tax_invoice': False}
+    if transaction.provider == 'creem_live':
+        document['provider_order_id'] = db.scalar(select(PaymentAttempt.provider_order_id).where(
+            PaymentAttempt.transaction_id == transaction.id))
     db.add(PaymentReceipt(transaction_id=transaction.id, document=document))
 
 
@@ -207,7 +248,10 @@ def fulfill(db, transaction):
         from .credits import post_purchase
         post_purchase(db, transaction)
     elif transaction.kind == 'SUBSCRIPTION_PURCHASE':
-        if subscription(db, user):
+        from .transfers import Transfer
+        waiting_transfer = transaction.provider == 'creem_live' and db.scalar(
+            select(Transfer.id).where(Transfer.pending_owner == user.id))
+        if waiting_transfer or subscription(db, user):
             transaction.fulfillment_status = 'REVIEW_REQUIRED'
         else:
             now = utcnow()
@@ -224,6 +268,7 @@ def fulfill(db, transaction):
 
 def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=None, payload_hash=None):
     """Caller holds the account lock. A callback is never sufficient proof of payment."""
+    from .creem import SettlementMismatch
     previous = transaction.status
     if previous != 'PENDING':
         return
@@ -248,10 +293,30 @@ def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=No
         attempt.last_error = 'PROVIDER_UNCONFIGURED'
         return
     try:
+        creem = transaction.provider in ('creem','creem_live')
+        if creem and not attempt.provider_reference:
+            attempt.last_error = 'CREATION_UNCERTAIN'
+            transaction.fulfillment_status = 'REVIEW_REQUIRED'
+            return
         if not attempt.provider_reference:
             create_provider_checkout(transaction, attempt, adapter)
             db.flush()
-        observation = adapter.verify_payment(attempt.provider_reference)
+        if creem:
+            snapshot = transaction.plan_snapshot or {}
+            if (not snapshot.get('product_id') or snapshot.get('account_id') != transaction.user_id
+                    or attempt.provider_reference != transaction.provider_reference):
+                attempt.last_error = 'SNAPSHOT_REVIEW'
+                transaction.fulfillment_status = 'REVIEW_REQUIRED'
+                return
+            observation = adapter.verify_payment(attempt.provider_reference, snapshot['product_id'], transaction.amount)
+        else:
+            observation = adapter.verify_payment(attempt.provider_reference)
+    except SettlementMismatch:
+        if attempt.last_error != 'ORDER_REVIEW':
+            audit(db, transaction.user_id, 'CREEM_ORDER_REVIEW', data={'transaction_id':transaction.id})
+        attempt.last_error = 'ORDER_REVIEW'
+        transaction.fulfillment_status = 'REVIEW_REQUIRED'
+        return
     except ProviderUnavailable:
         attempt.last_error = 'PROVIDER_UNAVAILABLE'
         return
@@ -259,10 +324,19 @@ def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=No
             or not isinstance(observation.amount, Decimal) or not observation.amount.is_finite()
             or observation.amount != transaction.amount or observation.currency != transaction.currency
             or not isinstance(observation.status, str) or observation.status not in {'PAID', 'FAILED', 'EXPIRED', 'PENDING', 'CANCELLED'}):
+        if creem:
+            transaction.fulfillment_status = 'REVIEW_REQUIRED'
         attempt.last_error = 'SETTLEMENT_MISMATCH'
         audit(db, transaction.user_id, 'PAYMENT_SETTLEMENT_REJECTED', transaction.inspection_id,
               {'transaction_id': transaction.id})
         return
+    if creem and observation.status == 'PAID':
+        if not observation.order_id or db.scalar(select(PaymentAttempt.id).where(
+                PaymentAttempt.provider_order_id==observation.order_id, PaymentAttempt.id!=attempt.id)):
+            attempt.last_error='ORDER_CONFLICT'
+            transaction.fulfillment_status='REVIEW_REQUIRED'
+            return
+        attempt.provider_order_id=observation.order_id
     attempt.last_error = None
     attempt.status = observation.status
     if observation.status == 'PENDING':
@@ -306,11 +380,31 @@ def process_webhook(db, provider, payload, headers):
         if old.payload_hash != digest or old.transaction_id != transaction.id:
             raise HTTPException(409, 'Webhook event conflict')
         return {'received': True, 'duplicate': True}
-    if abs((utcnow() - as_utc(event.occurred_at)).total_seconds()) > 300:
+    age = (utcnow() - as_utc(event.occurred_at)).total_seconds()
+    if age < -300 or (age > 300 and provider not in ('creem','creem_live')):
         raise HTTPException(401, 'Expired payment webhook')
+    if provider in ('creem','creem_live') and transaction.status=='PENDING' and not transaction.provider_reference:
+        attempt=db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id==transaction.id))
+        if attempt and not attempt.provider_reference and (transaction.plan_snapshot or {}).get('product_id'):
+            transaction.provider_reference=attempt.provider_reference=event.reference
+            attempt.last_error=None
     if event.reference != transaction.provider_reference:
         raise HTTPException(409, 'Payment reference mismatch')
     previous = transaction.status
+    if provider=='creem_live' and transaction.kind=='SUBSCRIPTION_PURCHASE':
+        # Durable intake. A bounded worker or signed-in status check performs
+        # the independent provider GET outside Creem's delivery deadline.
+        db.add(PaymentEvent(transaction_id=transaction.id,provider=provider,event_id=event.event_id,
+            payload_hash=digest,kind='WEBHOOK_RECEIVED',previous_status=previous,status=previous))
+        if previous=='PENDING':
+            attempt=db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id==transaction.id))
+            if attempt:
+                attempt.last_checked_at=None
+        elif previous not in ('PAID','REFUNDED'):
+            audit(db,transaction.user_id,'LATE_PAYMENT_REVIEW_REQUIRED',data={'transaction_id':transaction.id})
+            transaction.fulfillment_status='REVIEW_REQUIRED'
+        db.flush()
+        return {'received':True,'status':previous}
     reconcile_transaction(db, transaction, 'WEBHOOK', event_id=event.event_id, payload_hash=digest)
     attempt = db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id == transaction.id))
     if (attempt and attempt.last_error) or transaction.status == 'PENDING':
@@ -354,9 +448,11 @@ def settle_refund(db, refund, transaction, actor_id):
     audit(db, actor_id, 'REFUND_SETTLED', transaction.inspection_id, {'refund_id': refund.id})
 
 
-def pending_transaction_ids(db, limit=100):
+def pending_transaction_ids(db, limit=100, *, provider=None):
     return list(db.scalars(select(Transaction.id).outerjoin(PaymentAttempt,PaymentAttempt.transaction_id==Transaction.id)
-        .where(Transaction.status == 'PENDING')
+        .where(Transaction.status == 'PENDING',
+               Transaction.provider==provider if provider else True,
+               Transaction.provider.not_in(TEST_PROVIDERS) if settings.app_env=='production' else True)
         .order_by(PaymentAttempt.last_checked_at.asc().nulls_first(),Transaction.created_at).limit(limit)))
 
 

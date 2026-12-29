@@ -60,6 +60,15 @@ def user_dashboard():
 def dashboard_page(template:str, section:str | None = None):
     page=(ASSETS/template).read_text(encoding='utf-8').replace(
         '"/portal-assets/',f'"/portal-assets/{PORTAL_ASSET_VERSION}/')
+    if template=='product.html' and section in (None,'pricing'):
+        from .creem import LIVE_SUBSCRIPTIONS, subscription_configured
+        from .billing import Plan
+        from .db import SessionLocal
+        with SessionLocal() as db:
+            if all(subscription_configured(key) and (item:=db.get(Plan,key)) and item.active
+                   and (item.currency,item.price,item.report_limit,item.period_days)==('USD',price,limit,30)
+                   for key,(_,price,limit,_) in LIVE_SUBSCRIPTIONS.items()):
+                page=page.replace('Card payments are unavailable.', 'Pay by card through Creem in your account.')
     if section:
         start = page.index(f'<section id="{section}">')
         body = page[start:page.index('</section>', start)+10]
@@ -117,6 +126,8 @@ def options(request:Request):
 def dashboard_origin(request: Request) -> str:
     # Hosted ingress terminates HTTPS. The sandbox pins its public origin and never
     # derives its browser security origin from a forwarded header.
+    if settings.app_env=='production' and request.url.hostname=='http--phoneproof-api--2lsx9bz6l89b.code.run':
+        return 'https://http--phoneproof-api--2lsx9bz6l89b.code.run'
     if settings.hosted_sandbox:
         return settings.public_report_base_url.rstrip('/')
     return str(request.base_url).rstrip('/')
