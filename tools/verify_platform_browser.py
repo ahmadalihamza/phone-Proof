@@ -50,6 +50,65 @@ def verify_wallet_review(origin, buyer, admin):
     print('PASS: synthetic deposit held for review, mismatch denied, approval activated term and removed proof', flush=True)
 
 
+def verify_guest_sponsorship(origin, personal, admin):
+    """Local-only, disposable owner term plus an anonymous, cookieless client."""
+    import json
+    import httpx
+    from uuid import uuid4
+    from datetime import datetime, timezone
+    assert re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]+',origin)
+    api=origin+'/api/v1/'
+    headers={'Origin':origin,'X-PhoneProof-Request':'dashboard'}
+    owner=personal.context.request
+    application=owner.post(api+'shop/application',headers=headers,data={'name':'Guest fixture','city':'Lahore'})
+    assert application.status==201
+    target=api+'admin/shops/'+application.json()['id']+'/decision'
+    assert admin.context.request.post(target,headers=headers,data={'status':'APPROVED'}).status==200
+    personal.goto(origin+'/user')
+    personal.get_by_role('link',name='Inspect another phone').click()
+    personal.get_by_role('button',name='Create guest QR').click()
+    expect(personal.get_by_role('img',name='One-use guest inspection QR')).to_be_visible()
+    assert personal.evaluate('document.documentElement.scrollWidth === window.innerWidth')
+    code=personal.locator('.code').inner_text()
+    def balance():
+        value=owner.get(api+'shop/guests').json()
+        return value['used'],value['reserved'],value['available']
+    assert balance()==(0,0,100)
+    with httpx.Client(base_url=api+'guest/',trust_env=False,timeout=30) as guest:
+        def send(path,data):
+            r=guest.post(path,json=data)
+            assert r.status_code==200,(path,r.status_code)
+            return r.json()
+        preview=send('invite/preview',{'code':code})
+        assert preview['shop']=='Guest fixture'
+        identity=dict(session=preview['id'],client=secrets.token_hex(32))
+        claimed=send('invite/claim',identity|dict(consent=True,version=preview['version'],code=code,model='Synthetic'))
+        access=identity|dict(token=claimed['token'])
+        assert balance()==(0,1,99)
+        send('progress',access|dict(progress=2,total=5))
+        expect(personal.get_by_text('2 recorded / 3 pending')).to_be_visible(timeout=20000)
+        definitions=json.loads((Path(__file__).resolve().parents[1]/'contracts/diagnostics.json').read_text())
+        features={cap:False for d in definitions for cap in d['capabilities']}
+        features['touchscreen']=True
+        now=datetime.now(timezone.utc).isoformat()
+        rows=[dict(id=str(uuid4()),check_id=d['id'],definition_version=d['version'],
+            status='NOT_SUPPORTED' if any(not features.get(c,True) for c in d['capabilities']) else 'FAIL',
+            measured_value={'fixture':'synthetic'},evidence={'fixture':'No device measured'},
+            message='Synthetic browser acceptance',started_at=now,completed_at=now,
+            app_version='fixture',method=d['handler']) for d in definitions if d['weight']>0
+            and d['implementation']=='ENABLED' and '{camera_id}' not in d['id']]
+        payload=access|dict(inspection_id=claimed['inspection_id'],profile=dict(
+            api=36,features=features,cameras=[],device={'model':'Synthetic'}),results=rows)
+        result=send('finish',payload)
+        assert result==send('finish',payload) and result['remaining']==99
+        expect(personal.get_by_role('button',name='Inspect next phone')).to_be_visible(timeout=20000)
+        url=personal.get_by_role('link',name='Download PDF').get_attribute('href')
+        assert url=='/api/v1/shop/sessions/'+preview['id']+'/pdf'
+        assert owner.get(origin+url).body().startswith(b'%PDF')
+        assert balance()==(1,0,99)
+    print('PASS: guest QR to anonymous fixture, progress, signed PDF and one debit on retry',flush=True)
+
+
 def verify_platform(origin, env, output, run_device, browser_channel):
     email = 'platform-admin@example.com'
     password = secrets.token_urlsafe(24)
@@ -136,6 +195,8 @@ print(code_at(secret,int(time.time()//30)))
         admin.get_by_role('navigation').get_by_role('link',name='Subscriptions').click()
         expect(admin.get_by_role('heading',name='Subscriptions',exact=True)).to_be_visible()
         verify_wallet_review(origin, personal_context.request, admin)
+        if not run_device:
+            verify_guest_sponsorship(origin,personal,admin)
         personal_context.close()
 
         shop.get_by_role('button',name='Check status').click()
