@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": ["/apk/*", "/site.js", "/site.css", "/touch.svg", "/mark.svg", "/robots.txt", "/sitemap.xml"]
+}

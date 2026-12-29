@@ -17,12 +17,116 @@ export async function application(root, shop) {
 async function overview(root) {
   const [v,w,recent,bills,activity]=await Promise.all([request("shop/overview"),request("credits/wallet?audience=SHOP"),request("shop/sessions"),request("shop/transactions"),activityPanel("shop/activity")]);
   root.append(stats([["Shared inspections",v.inspections],["Active",v.active],["Reports",v.completed],["Report credits",w.balance]]));
-  root.append(activity);
+  root.append(link("Inspect another phone","#invite","button"),activity);
   root.append(panel("Recent sessions",table(["Device","Status","Created",""],recent.slice(0,5).map(sessionRow),"Create an invitation to start your first inspection.")));
   root.append(panel("Report scores",el("p",v.score_samples ? String(v.mean_score)+" / 100 average across "+v.score_samples+" scored reports" : "No scored reports yet.")));
   root.append(panel("Recent purchases",table(["Package","Amount","Status"],bills.slice(0,5).map(t=>[t.plan_snapshot.name,money(t.plan_snapshot.amount_minor),badge(t.status)]),"No package orders yet.")));
 }
+function guestInvitations(root) {
+  const wallet=el("div"), sessions=el("div"), completed=el("div"), status=el("p");
+  status.setAttribute("role","status");
+  const make=button("Create guest QR",()=>issue(null),"");
+  make.disabled=true;
+  const box=panel("Inspect another phone",wallet,status,
+    group(make,link("Download Android app","https://phoneoof.site/download","button quiet")),sessions,completed);
+  root.append(box);
+  const secrets=new Map(), tracking=new Set();
+  let timer, generation=0, previous="", failures=0;
+
+  async function issue(replace) {
+    const value=await request("shop/guests",replace?{replace}:{});
+    secrets.set(value.id,value);
+    await update();
+  }
+  function countdown() {
+    for(const time of sessions.querySelectorAll("time")) {
+      const left=Math.max(0,Math.ceil((Date.parse(time.dateTime)-Date.now())/1000));
+      time.textContent=left ? "Expires in "+Math.floor(left/60)+":"+String(left%60).padStart(2,"0") : "Expired";
+    }
+  }
+  function card(row) {
+    const item=panel(row.model || "Waiting for guest");
+    const time=el("time");
+    time.dateTime=row.expires_at;
+    item.append(time);
+    const controls=group();
+    if(row.state==="INVITED") {
+      const value=secrets.get(row.id);
+      if(value) {
+        const img=el("img");
+        img.className="qr";
+        img.alt="One-use guest inspection QR";
+        img.src="data:image/png;base64,"+value.qr_png;
+        item.append(img,el("p",value.code.match(/.{1,4}/g).join(" "),"code"));
+        controls.append(button("Copy code",async()=>{
+          await navigator.clipboard.writeText(value.code);
+          notice("Code copied.");
+        }));
+      } else item.append(el("p","Regenerate to display a new code."));
+      controls.append(button("Regenerate",()=>issue(row.id)));
+    } else {
+      secrets.delete(row.id);
+      item.append(el("p",row.total ? row.progress+" recorded / "+(row.total-row.progress)+" pending" : "Connected"));
+    }
+    controls.append(button("Cancel guest",()=>decide("Cancel guest inspection","Release this reservation?",async()=>{
+      await request("shop/guests/"+row.id+"/cancel",{});
+      await update();
+    })));
+    item.append(controls);
+    return item;
+  }
+  async function update() {
+    clearInterval(timer);
+    const revision=++generation;
+    try {
+      const v=await request("shop/guests");
+      if(revision!==generation)return;
+      failures=0;
+      wallet.replaceChildren(el("p",v.plan ? v.plan+" / ends "+when(v.expires) : "Owner plan"),
+        stats([["Used",v.used],["Reserved",v.reserved],["Available",v.available]]));
+      status.textContent=v.reason || "One plan inspection reserved on consent. Used only when the report is signed.";
+      make.disabled=!v.available || v.open.length>=5;
+      make.dataset.locked=String(make.disabled);
+      const snapshot=JSON.stringify(v.open);
+      if(snapshot!==previous) {
+        sessions.replaceChildren(...v.open.map(card));
+        previous=snapshot;
+      }
+      countdown();
+      for(const row of v.open) tracking.add(row.id);
+      for(const id of tracking) {
+        if(v.open.some(r=>r.id===id))continue;
+        secrets.delete(id);
+        const result=await request("shop/sessions/"+id);
+        if(revision!==generation)return;
+        tracking.delete(id);
+        if(result.report) {
+          completed.replaceChildren(panel(result.model+" / Report ready",group(detail(result),
+            link("Download PDF","/api/v1/shop/sessions/"+id+"/pdf","button quiet"))));
+          make.textContent="Inspect next phone";
+        } else status.textContent="Guest session closed.";
+      }
+    } catch {
+      if(revision!==generation)return;
+      failures++;
+      status.textContent="Could not refresh guest sessions. Reopen New inspection to retry.";
+      make.disabled=true;
+      make.dataset.locked="true";
+    }
+    if(revision!==generation || failures>=4 || (!tracking.size && !failures))return;
+    let seconds=0;
+    timer=setInterval(()=>{
+      if(!box.isConnected){clearInterval(timer);secrets.clear();return;}
+      if(document.hidden)return;
+      countdown();
+      if(++seconds>=6*(1+failures))void update();
+    },1000);
+  }
+  void update();
+}
+
 function invitation(root) {
+  guestInvitations(root);
   const body=panel("Pair a customer’s phone");
   const make=button("Create invitation",async()=>{
     const v=await request("shop/sessions",{}),img=el("img");
@@ -31,7 +135,7 @@ function invitation(root) {
       el("p","On the phone, open the inspection menu and choose Share with a shop."),
       group(button("Check connection",()=>showInspection("shop/sessions/"+v.id,true)),link("View sessions","#sessions","button quiet")));
   },"");
-  body.append(el("p","Ask the owner before sharing. Create a single-use code for one inspection."),make);root.append(body);
+  body.append(el("p","Signed-in customers only. This option uses the separate shop wallet for report issuance."),make);root.append(body);
 }
 function listSessions(root,reports) {
   const fields=[field("q","Device or session ID",{required:false}),field("start","From",{type:"date",required:false}),field("end","To",{type:"date",required:false})];

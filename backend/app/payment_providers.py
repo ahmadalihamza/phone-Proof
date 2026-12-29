@@ -32,6 +32,7 @@ class PaymentRequest:
     amount: Decimal
     currency: str
     description: str
+    product_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,7 @@ class PaymentObservation:
     amount: Decimal
     currency: str
     status: str
+    order_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,7 @@ class DevelopmentPaymentProvider:
 
 
 def safepay_configured() -> bool:
-    return settings.safepay_environment == 'sandbox' and all(
+    return settings.app_env!='production' and settings.safepay_environment == 'sandbox' and all(
         value.strip() for value in (settings.safepay_api_key, settings.safepay_secret_key, settings.safepay_webhook_secret))
 
 
@@ -109,7 +111,7 @@ def available_providers() -> list[str]:
         providers.append('safepay')
     if configured():
         providers.append('creem')
-    if configured('creem_live'):
+    if configured('creem_live') and not settings.creem_live_sales_paused:
         providers.append('creem_live')
     if settings.app_env == 'development' and settings.development_payments:
         providers.append('development')

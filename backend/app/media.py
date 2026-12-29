@@ -1,5 +1,4 @@
 import hashlib
-import io
 import json
 import math
 import secrets
@@ -9,7 +8,7 @@ from typing import Literal
 from datetime import datetime, timedelta
 import cv2
 import numpy as np
-from PIL import Image, ImageOps, UnidentifiedImageError
+from .imaging import decode, jpeg, thumbnail
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import Response
 from sqlalchemy import String, ForeignKey, DateTime, JSON, select, UniqueConstraint
@@ -30,7 +29,6 @@ MAX_BYTES=12*1024*1024
 # Sanitizing a compressed upload can produce a larger JPEG. Keep a distinct
 # bound for stored objects, including accepted images from earlier versions.
 MAX_STORED_BYTES=32*1024*1024
-Image.MAX_IMAGE_PIXELS=24_000_000
 
 
 class InspectionImage(Base):
@@ -71,40 +69,30 @@ class MLJob(Base):
 def quality_check(raw):
     if len(raw)>MAX_BYTES:
         raise ValueError('Image exceeds 12 MiB')
-    try:
-        with Image.open(io.BytesIO(raw)) as source:
-            if source.format not in ('JPEG','PNG','WEBP'):
-                raise ValueError('Unsupported image format')
-            if source.width*source.height>24_000_000:
-                raise ValueError('Image exceeds 24 megapixels')
-            source.load()
-            image=ImageOps.exif_transpose(source).convert('RGB')
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as error:
-        raise ValueError('Invalid or unsafe image') from error
-    sample=image.copy()
-    sample.thumbnail((1280,1280))
-    gray=cv2.cvtColor(np.asarray(sample),cv2.COLOR_RGB2GRAY)
+    image=decode(raw)
+    height,width=image.shape[:2]
+    gray=cv2.cvtColor(thumbnail(image,1280),cv2.COLOR_BGR2GRAY)
     scale=640/max(gray.shape)
     scaled=cv2.resize(gray,(max(1,int(gray.shape[1]*scale)),max(1,int(gray.shape[0]*scale))))
     sharpness=float(cv2.Laplacian(scaled,cv2.CV_64F).var())
     dark=float(np.mean(gray<12)); bright=float(np.mean(gray>248))
     reasons=[]
-    if min(image.size)<720:reasons.append('insufficient_resolution')
+    if min(width,height)<720:reasons.append('insufficient_resolution')
     if sharpness<65:reasons.append('blur_or_insufficient_texture')
     if dark>0.75:reasons.append('underexposure')
     if bright>0.65:reasons.append('overexposure_or_glare')
     small=cv2.resize(gray,(9,8)); bits=(small[:,1:]>small[:,:-1]).flatten()
     phash=f'{sum(int(b)<<i for i,b in enumerate(bits)):016x}'
-    out=io.BytesIO(); image.save(out,format='JPEG',quality=92) # Removes EXIF/GPS.
-    if out.tell()>MAX_STORED_BYTES:
+    out=jpeg(image,92) # Removes EXIF/GPS.
+    if len(out)>MAX_STORED_BYTES:
         raise ValueError('Sanitized image exceeds 32 MiB; recapture at a lower resolution')
-    quality={'accepted':not reasons,'reasons':reasons,'width':image.width,'height':image.height,'laplacian_variance':round(sharpness,2),'dark_fraction':round(dark,4),'bright_fraction':round(bright,4),'method_version':1,'framing':'REQUIRES_HUMAN_REVIEW','limits':'Image texture/exposure indicators are not defect detection. Phone visibility and angle require inspector review.'}
-    return out.getvalue(),quality,phash
+    quality={'accepted':not reasons,'reasons':reasons,'width':width,'height':height,'laplacian_variance':round(sharpness,2),'dark_fraction':round(dark,4),'bright_fraction':round(bright,4),'method_version':2,'framing':'REQUIRES_HUMAN_REVIEW','limits':'Image texture/exposure indicators are not defect detection. Phone visibility and angle require inspector review.'}
+    return out,quality,phash
 
 
 def storage_client():
-    import boto3
-    return boto3.client('s3',endpoint_url=settings.s3_endpoint or None,region_name=settings.s3_region,aws_access_key_id=settings.s3_access_key or None,aws_secret_access_key=settings.s3_secret_key or None)
+    from .object_store import client
+    return client()
 
 
 def store_object(key,data):

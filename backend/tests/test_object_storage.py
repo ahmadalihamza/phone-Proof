@@ -11,7 +11,8 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-from PIL import Image
+import cv2
+import piexif
 
 from app import media, readiness
 from app.config import settings
@@ -42,11 +43,11 @@ def object_store(monkeypatch):
 
 def test_expanded_image_is_private_encrypted_metadata_free_and_readable(object_store):
     client, bucket = object_store
-    image = Image.fromarray(np.random.default_rng(17).integers(0, 256, (4800, 4900, 3), dtype=np.uint8))
-    exif = image.getexif()
-    exif[0x010E] = 'Synthetic private metadata that must be removed'
-    incoming = io.BytesIO()
-    image.save(incoming, 'JPEG', quality=40, exif=exif)
+    image = np.random.default_rng(17).integers(0, 256, (4800, 4900, 3), dtype=np.uint8)
+    incoming = io.BytesIO(cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY,40])[1].tobytes())
+    exif = piexif.dump({'0th': {piexif.ImageIFD.ImageDescription: b'Synthetic private metadata that must be removed'}})
+    piexif.insert(exif, incoming.getvalue(), incoming)
+    assert piexif.load(incoming.getvalue())['0th'][piexif.ImageIFD.ImageDescription]
     assert len(incoming.getvalue()) <= media.MAX_BYTES
     sanitized, quality, _ = media.quality_check(incoming.getvalue())
     assert quality['accepted'], quality
@@ -58,10 +59,11 @@ def test_expanded_image_is_private_encrypted_metadata_free_and_readable(object_s
     assert metadata['ContentType'] == 'image/jpeg'
     assert metadata['ContentLength'] == len(sanitized)
     assert media.read_object(key) == sanitized
-    with Image.open(io.BytesIO(media.read_object(key))) as restored:
-        restored.load()
-        assert restored.size == (4900, 4800)
-        assert not restored.getexif()
+    restored = media.read_object(key)
+    assert cv2.imdecode(np.frombuffer(restored, np.uint8), cv2.IMREAD_COLOR).shape == (4800,4900,3)
+    assert not any(piexif.load(restored).values())
+    assert b'Exif\x00\x00' not in restored
+
     with pytest.raises(HTTPError) as denied:
         urlopen(f'{settings.s3_endpoint}/{bucket}/{key}', timeout=5)
     assert denied.value.code == 403

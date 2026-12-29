@@ -13,13 +13,13 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: '3.12', cache: pip, cache-dependency-path: backend/requirements-dev.txt}
       - run: pip install -c backend/requirements-tested.txt -r backend/requirements-dev.txt
-      - run: pip-audit --strict
       - run: python tools/generate_registry.py && git diff --exit-code contracts docs/diagnostic-registry.md
       - run: python tools/check_diagnostic_preservation.py && python tools/generate_workflow_inventory.py --check
       - working-directory: backend
         run: ruff check app tests && pytest -q && alembic upgrade head && alembic check
       - run: python tools/smoke_backend.py
       - run: docker build -f backend/Dockerfile .
+      - run: pip-audit --strict
   dashboards:
     runs-on: ubuntu-24.04
     steps:
@@ -28,6 +28,7 @@ jobs:
         with: {python-version: '3.12', cache: pip, cache-dependency-path: backend/requirements-dev.txt}
       - run: pip install -c backend/requirements-tested.txt -r backend/requirements-dev.txt playwright==1.65.2
       - run: python -m playwright install --with-deps chromium
+      - run: node tools/test_site_gateway.mjs
       - run: python tools/verify_android_backend.py --browser-only --browser-channel chromium --output output/platform/ci
   backend-postgresql:
     runs-on: ubuntu-24.04

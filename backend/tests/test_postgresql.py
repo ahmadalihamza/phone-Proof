@@ -327,3 +327,151 @@ def test_concurrent_checkout_and_settlement_are_idempotent(postgres):
             billing.PaymentReceipt.transaction_id == transactions[0]['id'])) == 1
         assert db.scalar(select(func.count()).select_from(billing.PaymentEvent).where(
             billing.PaymentEvent.transaction_id == transactions[0]['id'])) == 1
+
+
+def test_creem_concurrent_delivery_and_reconciliation(postgres,monkeypatch):
+    import hmac
+    import json
+    from app.creem import CreemPaymentProvider
+    _,sessions=postgres
+    for name,value in dict(app_env='production',creem_live_enabled=True,creem_live_sales_paused=False,
+                           creem_live_pro_product_id='prod_pg',creem_live_webhook_secret='fixture').items():
+        monkeypatch.setattr(settings,name,value)
+    identity=account(sessions)
+    posts=[]
+    def transport(self,method,path,**kwargs):
+        if path=='/v1/products':
+            return dict(id='prod_pg',billing_type='onetime',currency='USD',price=542,
+                        status='active',tax_mode='inclusive')
+        assert path=='/v1/checkouts'
+        if method=='POST':
+            posts.append(kwargs['json']['request_id'])
+        return dict(id='ch_pg',request_id=posts[0],product='prod_pg',units=1,mode='prod',
+                    checkout_url='https://creem.io/checkout/pg',status='pending' if method=='POST' else 'completed',
+                    order=dict(id='ord_pg',mode='prod',product='prod_pg',amount=542,amount_paid=542,
+                               currency='USD',status='paid',type='onetime'))
+    monkeypatch.setattr(CreemPaymentProvider,'_request',transport)
+    barrier=Barrier(2)
+    def start(_):
+        with sessions() as db:
+            data=billing.Checkout(provider='creem_live',plan_id='creem-pro-30d-live-v1',idempotency_key=str(uuid4()))
+            barrier.wait(timeout=10)
+            result=payments.create_checkout(db,db.get(User,identity),data)
+            db.commit()
+            return result['id']
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ids=list(pool.map(start,range(2)))
+    assert ids==[ids[0]]*2 and posts==[ids[0]]
+    raw=json.dumps(dict(id='evt_pg',eventType='checkout.completed',created_at=int(utcnow().timestamp()*1000),
+                        object=dict(id='ch_pg',mode='prod',request_id=ids[0]))).encode()
+    headers={'creem-signature':hmac.digest(b'fixture',raw,'sha256').hex()}
+    barrier=Barrier(4)
+    def settle(index):
+        with sessions.begin() as db:
+            barrier.wait(timeout=10)
+            if index<2:
+                return payments.process_webhook(db,'creem_live',raw,headers).get('duplicate',False)
+            tx=db.get(billing.Transaction,ids[0])
+            billing.lock_account(db,db.get(User,identity))
+            db.refresh(tx)
+            payments.reconcile_transaction(db,tx)
+            return False
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert sum(pool.map(settle,range(4)))==1
+    with sessions() as db:
+        for model in (billing.Subscription,billing.PaymentReceipt):
+            assert db.scalar(select(func.count()).select_from(model).where(model.transaction_id==ids[0]))==1
+        assert db.get(billing.Transaction,ids[0]).fulfillment_status=='FULFILLED'
+
+
+@pytest.mark.parametrize("rival",["same","different","personal"])
+def test_guest_last_unit(postgres,monkeypatch,rival):
+    from app import guests
+    from .test_guests import seed
+    import secrets
+    monkeypatch.setattr(settings,"require_cosmetic",False)
+    _,sessions=postgres
+    owner=account(sessions)
+    personal=inspection(sessions,owner)
+    with sessions.begin() as db:
+        shop=Shop(owner_id=owner,name="Synthetic",city="Fixture",status="APPROVED")
+        db.add(shop)
+        db.flush()
+        term=seed(db,shop.id,1)
+        invites=[guests.invite(guests.New(),db.get(User,owner),db) for _ in range(2)]
+    barrier=Barrier(2)
+    def use(index):
+        v=invites[index if rival=="different" else 0]
+        with sessions.begin() as db:
+            barrier.wait(timeout=10)
+            try:
+                if index and rival=="personal":
+                    billing.consume_report_entitlement(db,db.get(User,owner),db.get(Inspection,personal))
+                else:
+                    guests.claim(guests.Claim(session=v["id"],client=secrets.token_hex(32),model="Fixture",
+                                 consent=True,version="guest-v1",code=v["code"]),db)
+                return 200
+            except HTTPException as e:
+                return e.status_code
+    with ThreadPoolExecutor(2) as pool:
+        statuses=sorted(pool.map(use,[0,1]))
+    with sessions.begin() as db:
+        _,info=guests.allowance(db,db.get(User,owner))
+        assert info["used"]+guests.reservations(db,term)==1
+        assert info["available"]==0
+    assert statuses[0]==200
+    if rival!="personal":
+        assert statuses[1]==(404 if rival=="same" else 409)
+
+
+@pytest.mark.parametrize("rival",["cancel","retry"])
+def test_guest_atomic_report(postgres,monkeypatch,rival):
+    from app import guests
+    from app.registry import expand
+    from .test_guests import seed
+    import secrets
+    monkeypatch.setattr(settings,"require_cosmetic",False)
+    _,sessions=postgres
+    owner=account(sessions)
+    with sessions.begin() as db:
+        shop=Shop(owner_id=owner,name="Fixture",city="Test",status="APPROVED")
+        db.add(shop)
+        db.flush()
+        term=seed(db,shop.id,100)
+        invite=guests.invite(guests.New(),db.get(User,owner),db)
+    client=secrets.token_hex(32)
+    with sessions.begin() as db:
+        current=guests.claim(guests.Claim(session=invite["id"],client=client,model="Fixture",
+                             consent=True,version="guest-v1",code=invite["code"]),db)
+    features={cap:False for d in DEFINITIONS for cap in d["capabilities"]}
+    features["touchscreen"]=True
+    profile=dict(api=36,features=features,cameras=[],device={"model":"Fixture"},sensors={},limitations=[])
+    stamp=utcnow().isoformat()
+    results=[dict(id=str(uuid4()),check_id=d["id"],definition_version=d["version"],
+        status="NOT_SUPPORTED" if any(not features.get(c,True) for c in d["capabilities"]) else "FAIL",
+        measured_value={"fixture":"synthetic only"},evidence={"fixture":"PostgreSQL race"},
+        message="Synthetic fixture only",started_at=stamp,completed_at=stamp,
+        app_version="fixture",method=d["handler"]) for d in expand(profile) if d["weight"]>0]
+    payload=guests.Finish(session=invite["id"],client=client,token=current["token"],
+                          inspection_id=current["inspection_id"],profile=profile,results=results)
+    barrier=Barrier(2)
+    def run(index):
+        try:
+            with sessions.begin() as db:
+                barrier.wait(timeout=10)
+                if index and rival=="cancel":
+                    return guests.cancel(payload.session,db.get(User,owner),db)["state"]
+                return guests.finish(payload,db)["report_id"]
+        except HTTPException as e:
+            return e.status_code
+    with ThreadPoolExecutor(2) as pool:
+        first,second=pool.map(run,[0,1])
+    with sessions.begin() as db:
+        receipt=db.scalar(select(Report.id).where(Report.inspection_id==current["inspection_id"]))
+        assert db.scalar(select(func.count()).select_from(billing.Usage).where(
+            billing.Usage.subscription_id==term))==int(receipt is not None)
+        assert guests.reservations(db,term)==0
+        if rival=="retry":
+            assert receipt and first==second==receipt
+        else:
+            assert (first,second)==((receipt,409) if receipt else (410,"CANCELLED"))

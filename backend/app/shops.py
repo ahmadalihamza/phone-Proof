@@ -1,6 +1,5 @@
 """Owner-operated shops. A consent grant exposes exactly one customer inspection."""
 import base64
-import io
 import secrets
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
@@ -8,7 +7,7 @@ import hmac
 from uuid import UUID
 from typing import Literal
 
-import qrcode
+from .imaging import qr_png
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from sqlalchemy import select, func
@@ -88,6 +87,8 @@ def decide(shop_id:UUID,data:Decision,user=Depends(require_admin),db=DB):
     previous=shop.status
     shop.status,shop.reason=data.status,data.reason.strip()
     if data.status=='SUSPENDED':
+        from .guests import revoke_shop
+        revoke_shop(db,shop)
         for invitation in db.scalars(select(ShopSession).where(ShopSession.shop_id==shop.id,ShopSession.state=='INVITED')):
             invitation.state='CANCELLED'
             invitation.token_hash=None
@@ -110,9 +111,7 @@ def invite(user=Depends(current_user),db=DB):
     db.add(session)
     db.flush()
     audit(db,user.id,'SHOP_INVITATION_CREATED',data={'session_id':session.id,'shop_id':shop.id})
-    image=io.BytesIO()
-    qrcode.make(code).save(image,format='PNG')
-    return {'id':session.id,'code':code,'qr_png':base64.b64encode(image.getvalue()).decode(),
+    return {'id':session.id,'code':code,'qr_png':base64.b64encode(qr_png(code)).decode(),
             'expires_at':session.expires_at,'shop':shop.name}
 
 
@@ -216,6 +215,8 @@ def sessions(q:str='',status:str='',start:date|None=None,end:date|None=None,offs
 def detail(session_id:UUID,user=Depends(current_user),db=DB):
     session=scoped_session(db,shop_for(db,user),session_id)
     value=summary(db,session)
+    from .shop_models import GuestHold
+    value['guest']=db.get(GuestHold,session.id) is not None
     if value['inspection_id']:
         i=db.get(Inspection,session.inspection_id)
         rows=latest(db,i)
@@ -242,6 +243,9 @@ def detail(session_id:UUID,user=Depends(current_user),db=DB):
 @router.post('/shop/sessions/{session_id}/cancel')
 def cancel_invitation(session_id:UUID,user=Depends(current_user),db=DB):
     s=scoped_session(db,shop_for(db,user),session_id)
+    from .shop_models import GuestHold
+    if db.get(GuestHold,s.id):
+        raise HTTPException(409,'Use the guest cancellation action')
     if s.state!='INVITED': raise HTTPException(409,'Only an open invitation can be cancelled')
     s.state,s.token_hash='CANCELLED',None
     audit(db,user.id,'SHOP_INVITATION_CANCELLED',data={'session_id':s.id})
@@ -267,10 +271,12 @@ def overview(user=Depends(current_user),db=DB):
 
 @router.get('/shop/customers')
 def customers(offset:int=Query(0,ge=0),user=Depends(current_user),db=DB):
+    from .shop_models import GuestHold
     shop=shop_for(db,user)
     rows=db.execute(select(Inspection.owner_id,func.count(),func.max(ShopSession.consented_at))
         .join(ShopSession,ShopSession.inspection_id==Inspection.id)
-        .where(ShopSession.shop_id==shop.id,ShopSession.state=='CONSENTED')
+        .where(ShopSession.shop_id==shop.id,ShopSession.state=='CONSENTED',
+               ~select(GuestHold.session_id).where(GuestHold.session_id==ShopSession.id).exists())
         .group_by(Inspection.owner_id).order_by(func.max(ShopSession.consented_at).desc(),Inspection.owner_id)
         .offset(offset).limit(50))
     return [{'reference':hmac.new(settings.jwt_secret.encode(),(shop.id+':'+owner).encode(),hashlib.sha256).hexdigest()[:12],

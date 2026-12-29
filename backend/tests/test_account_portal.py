@@ -17,7 +17,7 @@ def test_product_website_is_public_and_discloses_checkout_status(client):
     page=client.get('/')
     assert page.status_code==200
     assert all(marker in page.text for marker in (
-        'PKR 1,500','PKR 2,000','Live checkout is pending',
+        'PKR 1,500','PKR 2,000','Card payments are unavailable',
         'id="support"','id="terms"','id="privacy"','href="/user"',
     ))
     stylesheet=re.search(r'"/portal-assets/[^"]+/portal.css"',page.text).group().strip('"')
@@ -114,6 +114,7 @@ def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,mon
     if live:
         monkeypatch.setattr(settings,'app_env','production')
         monkeypatch.setattr(settings,'creem_live_enabled',True)
+        monkeypatch.setattr(settings,'creem_live_sales_paused',False)
     with SessionLocal.begin() as db:
         seed_offers(db)
 
@@ -121,7 +122,7 @@ def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,mon
     checkout_url='https://www.creem.io/'+('' if live else 'test/')+'checkout/ch_fixture'
     def transport(self,method,path,**kwargs):
         if path=='/v1/products':
-            return {'id':'prod_fixture','billing_type':'onetime','currency':'USD','price':100,'mode':mode,'tax_mode':'inclusive'}
+            return {'id':'prod_fixture','status':'active','billing_type':'onetime','currency':'USD','price':100,'mode':mode,'tax_mode':'inclusive'}
         if method=='POST':
             checkout['request_id']=kwargs['json']['request_id']
             return checkout | {'checkout_url':checkout_url}
@@ -141,7 +142,7 @@ def test_creem_checkout_requires_verified_order_and_grants_one_credit(client,mon
     assert (retry['id'],retry['checkout_url'])==(tx['id'],checkout_url)
     wallet=api+'/credits/wallet'
     assert client.get(wallet,headers=user).json()['balance']==0
-    checkout.update(status='completed',order={'type':'onetime','status':'paid','product':'prod_fixture',
+    checkout.update(status='completed',order={'id':'ord_fixture','mode':mode,'type':'onetime','status':'paid','product':'prod_fixture',
                                               'amount':101,'amount_paid':100,'currency':'USD'})
     event={'id':'evt_fixture','eventType':'checkout.completed','created_at':int(time.time()*1000),'object':checkout}
     def deliver(event):
@@ -185,7 +186,7 @@ def test_creem_prepaid_term_uses_verified_product(client, monkeypatch, live, tie
     plan_id = f'creem-{tier}-30d' + ('-live-v1' if live else '-v1')
     for key, value in {
         'app_env': 'production' if live else 'hosted-sandbox', 'public_report_base_url': 'https://example.com',
-        'creem_live_enabled': live,
+        'creem_live_enabled': live, 'creem_live_sales_paused':False,
         f'creem_{environment}_api_key': 'creem_fixture',
         f'creem_{environment}_webhook_secret': 'fixture-signing-key',
         f'creem_{environment}_product_id': 'prod_credit',
@@ -200,7 +201,7 @@ def test_creem_prepaid_term_uses_verified_product(client, monkeypatch, live, tie
     def transport(self, method, path, **kwargs):
         if path == '/v1/products':
             assert kwargs['params']['product_id'] == 'prod_proplus'
-            return {'id':'prod_proplus','billing_type':'onetime','currency':'USD','price':minor,'mode':mode,'tax_mode':'inclusive'}
+            return {'id':'prod_proplus','status':'active','billing_type':'onetime','currency':'USD','price':minor,'mode':mode,'tax_mode':'inclusive'}
         if method == 'POST':
             assert kwargs['json']['product_id'] == 'prod_proplus'
             checkout['request_id'] = kwargs['json']['request_id']
@@ -215,14 +216,21 @@ def test_creem_prepaid_term_uses_verified_product(client, monkeypatch, live, tie
         'plan_id':plan_id,'provider':provider,'idempotency_key':'fixture-pro-plus'}).json()
     assert order['kind'] == 'SUBSCRIPTION_PURCHASE'
     assert client.get('/api/v1/subscriptions/current', headers=user).json() is None
-    checkout.update(status='completed', order={'type':'onetime','status':'paid','product':'prod_proplus',
+    checkout.update(status='completed', order={'id':'ord_fixture','mode':mode,'type':'onetime','status':'paid','product':'prod_proplus',
                                              'amount':minor,'amount_paid':minor,'currency':'USD'})
     event = {'id':'evt_proplus','eventType':'checkout.completed','created_at':int(time.time()*1000),'object':checkout}
     raw = json.dumps(event).encode()
     signature = hmac.new(b'fixture-signing-key',raw,hashlib.sha256).hexdigest()
     webhook = f'/api/v1/payments/webhooks/{provider}'
     assert client.post(webhook,content=raw,headers={'creem-signature':'invalid'}).status_code==401
-    assert client.post(webhook,content=raw,headers={'creem-signature':signature}).json()['status']=='PAID'
+    delivery=client.post(webhook,content=raw,headers={'creem-signature':signature}).json()
+    if live:
+        assert delivery['status']=='PENDING'
+        from app.reconcile_payments import run_once
+        assert run_once(100)['checked']==1
+        assert client.get('/api/v1/transactions',headers=user).json()[0]['status']=='PAID'
+    else:
+        assert delivery['status']=='PAID'
     assert client.post(webhook,content=raw,headers={'creem-signature':signature}).json()['duplicate']
     sub = client.get('/api/v1/subscriptions/current', headers=user).json()
     assert sub['report_limit'] == limit

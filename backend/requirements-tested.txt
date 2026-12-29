@@ -46,7 +46,7 @@ numpy==2.2.5
 opencv-python-headless==4.11.0.86
 packageurl-python==0.17.6
 packaging==26.3
-pillow==13.0.0
+imagesize==2.0.2
 pip-requirements-parser==32.0.1
 pip_api==0.0.35
 pip_audit==2.10.1
@@ -63,7 +63,7 @@ pydantic_core==2.46.5
 Pygments==2.21.0
 PyJWT==2.15.1
 pyparsing==3.3.2
-pypdf==6.21.4
+pypdf==7.4.2
 pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.3
@@ -71,7 +71,7 @@ python-multipart==0.0.32
 PyYAML==6.0.3
 qrcode==8.2
 redis==5.2.1
-reportlab==4.4.0
+typst==0.15.2
 requests==2.34.2
 rich==15.0.0
 ruff==0.11.8
@@ -91,3 +91,4 @@ vine==5.1.0
 watchfiles==1.2.0
 wcwidth==0.8.4
 websockets==17.1
+piexif==1.1.3

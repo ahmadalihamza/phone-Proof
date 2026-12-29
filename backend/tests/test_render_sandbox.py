@@ -69,3 +69,29 @@ def test_hosted_launcher_pins_origin_and_stable_keys(tmp_path, monkeypatch, rend
         if _ == 0:
             first_key = key
     assert key == first_key
+
+
+def test_northflank_continuity(tmp_path,monkeypatch):
+    from app import northflank
+    monkeypatch.chdir(tmp_path)
+    for key in ('RENDER_EXTERNAL_HOSTNAME','JWT_SECRET','MFA_ENCRYPTION_KEY','SIGNING_KEY_PATH',
+                'ALLOWED_HOSTS','GOOGLE_BROWSER_ORIGINS','APP_ENV'):
+        monkeypatch.delenv(key,raising=False)
+    monkeypatch.setenv('NF_HOSTS',northflank.API_HOST)
+    monkeypatch.setenv('PUBLIC_REPORT_BASE_URL','https://'+northflank.API_HOST)
+    seed=base64.b64encode(os.urandom(32)).decode()
+    monkeypatch.setenv('PHONEPROOF_SANDBOX_SEED',seed)
+    render_sandbox.configure()
+    keys=('JWT_SECRET','MFA_ENCRYPTION_KEY','SIGNING_KEY_PATH')
+    identity=[os.environ.pop(key) for key in keys]
+    pem=(tmp_path/'runtime/render-sandbox-signing.pem').read_bytes()
+    with pytest.raises(ValueError):
+        northflank.configure()
+    monkeypatch.setenv('PHONEPROOF_SANDBOX_SEED',seed)
+    monkeypatch.setenv('APP_ENV','production')
+    monkeypatch.setenv('PUBLIC_REPORT_BASE_URL',northflank.PUBLIC)
+    northflank.configure()
+    assert all(os.environ[key]==old for key,old in zip(keys,identity))
+    assert (tmp_path/'runtime/render-sandbox-signing.pem').read_bytes()==pem
+    assert os.environ['APP_ENV']=='production'
+    assert os.environ['PUBLIC_REPORT_BASE_URL']==northflank.PUBLIC

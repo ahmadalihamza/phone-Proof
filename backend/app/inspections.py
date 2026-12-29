@@ -170,6 +170,10 @@ def required(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, sc
 @router.post('/inspections/{inspection_id}/results/batch')
 def record(inspection_id:UUID,data:Batch,user=Depends(current_user),db=Depends(get_db, scope='function')):
     i=owned(db,user,inspection_id)
+    return record_observations(db,i,data,user.id)
+
+
+def record_observations(db,i,data,actor_id):
     defs={d['id']:d for d in i.definitions}
     # Fetch only the idempotency data once, including collisions with other
     # inspections. Track new keys too, so conflicts within one batch roll back.
@@ -208,7 +212,7 @@ def record(inspection_id:UUID,data:Batch,user=Depends(current_user),db=Depends(g
             raise HTTPException(422,'Unperformed/inconclusive results require a reason')
         db.add(Result(id=str(r.id),inspection_id=i.id,check_id=r.check_id,payload=payload,payload_hash=ph))
         known[str(r.id)] = (i.id, ph)
-        audit(db,user.id,'DIAGNOSTIC_RESULT_RECORDED',i.id,{'check_id':r.check_id,'status':r.status,'result_id':str(r.id)})
+        audit(db,actor_id,'DIAGNOSTIC_RESULT_RECORDED',i.id,{'check_id':r.check_id,'status':r.status,'result_id':str(r.id)})
         accepted.append(str(r.id))
     return {'accepted_ids':accepted}
 

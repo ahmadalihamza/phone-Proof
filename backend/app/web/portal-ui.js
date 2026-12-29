@@ -39,7 +39,7 @@ export function handle(fn) {
         if (!n) { n = el("p", "", "error"); n.setAttribute("role","alert"); byId("dialog-body").append(n); }
         n.textContent = error.message;
       } else notice(error.message, true);
-    } finally { if (button) button.disabled = false; }
+    } finally { if (button) button.disabled = button.dataset.locked === "true"; }
   };
 }
 export function button(label, fn, cls = "quiet") {
@@ -245,6 +245,8 @@ export async function showInspection(path, shop, userMode = false) {
     items.push(el("p",data.report_blocker,"muted"));
   } else if(shop && data.inspection_id && data.state!=="CANCELLED") {
     items.push(button("Issue report",()=>decide("Issue report","Issuing this report uses one shop credit.",()=>request(path+"/finalize",{}))));
+  } else if(shop && data.guest && ["INVITED","CONNECTED"].includes(data.state)) {
+    items.push(link("Manage guest session","/shop#invite","button"));
   } else if(shop && data.state==="INVITED") {
     items.push(button("Cancel invitation",()=>decide("Cancel invitation","This code will stop working.",()=>request(path+"/cancel",{}))));
   }

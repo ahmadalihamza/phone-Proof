@@ -213,19 +213,23 @@ def test_readiness_bounds_and_cancels_slow_redis_probe(monkeypatch):
     assert not healthy and checks['redis']=='unavailable' and redis.cancelled
 
 
-def test_storage_probe_checks_write_read_delete_and_closes_client(monkeypatch):
+@pytest.mark.parametrize("version", [None, "fixture-version"])
+def test_storage_probe_checks_write_read_delete_and_closes_client(monkeypatch,version):
     monkeypatch.setattr(settings,'s3_bucket','private-fixture')
     class Storage:
         def put_object(self,**kwargs):
             self.key=kwargs['Key'];self.payload=kwargs['Body']
             assert self.key.startswith('healthcheck/')
             assert kwargs['ServerSideEncryption']=='AES256'
+            return {"VersionId": version} if version else {}
         def get_object(self,**kwargs):
             assert kwargs['Key']==self.key
             self.body=io.BytesIO(self.payload)
             return {'Body':self.body}
         def delete_object(self,**kwargs):
             assert kwargs['Key']==self.key
+            assert kwargs.get("VersionId")==version
+            assert ("VersionId" in kwargs)==bool(version)
             self.deleted=True
         def close(self):
             self.closed=True
@@ -289,3 +293,27 @@ def test_compose_healthcheck_uses_host_aware_module():
     compose=(Path(__file__).parents[2]/'infra'/'docker-compose.yml').read_text()
     assert '"python", "-m", "app.healthcheck"' in compose
     assert 'urllib.request.urlopen' not in compose
+
+
+def test_storage_probe_bounds_success_and_failure_cost(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    now=[100]
+    probes=[]
+    def check():
+        probes.append(1)
+        if len(probes)==2:
+            raise RuntimeError("fixture")
+    monkeypatch.setattr(readiness,"monotonic",lambda:now[0])
+    monkeypatch.setattr(readiness,"check_storage",check)
+    probe=readiness.StorageProbe()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _:probe.check(),range(30)))
+    assert len(probes)==1
+    now[0]+=120
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            probe.check()
+    assert len(probes)==2
+    now[0]+=120
+    probe.check()
+    assert len(probes)==3

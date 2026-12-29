@@ -33,13 +33,18 @@ private data class BillingData(val entitlements:JSONObject,val plans:JSONObject,
 fun BillingPanel(vm:InspectionViewModel) {
     val session=rememberScreenSession(vm)
     key(session) {
-        if(BuildConfig.DIRECT_CREEM_CHECKOUT && session.origin==BuildConfig.API_BASE_URL) {
+        if(BuildConfig.PLAY_DISTRIBUTION || (BuildConfig.DIRECT_CREEM_CHECKOUT && session.origin!=BuildConfig.API_BASE_URL)) {
+            ReportAccess(vm,session)
+        } else if(BuildConfig.DIRECT_CREEM_CHECKOUT) {
             var revision by remember { mutableIntStateOf(0) }
-            var history by remember { mutableStateOf(false) }
-            TransferPanel(vm,session) { revision++ }
-            TextButton(onClick={history=!history}) { Text(if(history) "Hide account details" else "Access & payment history") }
-            if(history) key(revision) { BillingContent(vm,session) }
-        } else if(BuildConfig.PLAY_DISTRIBUTION) ReportAccess(vm,session)
+            var card by rememberSaveable(session.generation,session.origin) { mutableStateOf(false) }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected=!card,onClick={card=false},label={Text("Easypaisa")})
+                FilterChip(selected=card,onClick={card=true},label={Text("Card & history")})
+            }
+            if(card) key(revision) { BillingContent(vm,session) }
+            else TransferPanel(vm,session) { revision++ }
+        }
         else BillingContent(vm,session)
     }
 }
@@ -86,18 +91,19 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var section by remember { mutableIntStateOf(0) }
+    var section by rememberSaveable(session.generation,session.origin) { mutableIntStateOf(if(BuildConfig.DIRECT_CREEM_CHECKOUT) 1 else 0) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var promo by remember { mutableStateOf("") }
     var promoOpen by remember { mutableStateOf(false) }
     var cancelOpen by remember { mutableStateOf(false) }
     var renewalKey by rememberSaveable(session.generation,session.origin) { mutableStateOf(UUID.randomUUID().toString()) }
     var pendingSafepayId by rememberSaveable(session.generation,session.origin) { mutableStateOf<String?>(null) }
+    val currentBusy by rememberUpdatedState(busy)
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle,session) {
         val observer=LifecycleEventObserver { _,event ->
             val pendingId=pendingSafepayId
-            if(event==Lifecycle.Event.ON_RESUME&&pendingId!=null&&busy==null) {
+            if(event==Lifecycle.Event.ON_RESUME&&pendingId!=null&&currentBusy==null) {
                 vm.action("Checking payment") {
                     val result=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$pendingId/reconcile","POST")) }
                     session.requireCurrent(vm)
@@ -105,7 +111,7 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                     if(status!="PENDING")pendingSafepayId=null
                     refresh++
                     vm.notice.value=when(status) {
-                        "PAID" -> "Payment confirmed."
+                        "PAID" -> if(result.optString("fulfillment_status")=="FULFILLED") "Payment confirmed." else "Payment received. Access needs review."
                         "PENDING" -> "Payment still pending. Tap Check payment after completing checkout."
                         else -> "Payment status: $status"
                     }
@@ -116,6 +122,11 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     fun launchSafepayBrowser(txId:String,url:String) {
+        session.requireCurrent(vm)
+        if(BuildConfig.DIRECT_CREEM_CHECKOUT && !trustedCreemCheckout(url)) {
+            vm.notice.value="Checkout link unavailable. Check Payments."
+            return
+        }
         pendingSafepayId=txId
         context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
     }
@@ -139,7 +150,10 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
         listOf("Access","Plans","Payments").forEachIndexed { index,label -> Tab(selected=section==index,onClick={section=index},text={Text(label)}) }
     }
     if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
-    error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+    error?.let {
+        Text(it,color=MaterialTheme.colorScheme.error)
+        TextButton(onClick={refresh++}) { Text("Retry") }
+    }
     data?.let { billing ->
         val e=billing.entitlements
         val providers=billing.plans.optJSONArray("providers")?:JSONArray()
@@ -147,6 +161,14 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
         val safepay=BuildConfig.DEBUG && safepayEnv=="sandbox" && (0 until providers.length()).any { providers.getString(it)=="safepay" }
         val development=BuildConfig.DEBUG&&(0 until providers.length()).any { providers.getString(it)=="development" }
         val current=billing.subscription
+        val pendingCard=(0 until billing.transactions.length()).map { billing.transactions.getJSONObject(it) }
+            .firstOrNull { it.optString("provider")=="creem_live" && it.optString("status")=="PENDING" }
+        LaunchedEffect(pendingCard?.optString("id")) {
+            if(BuildConfig.DIRECT_CREEM_CHECKOUT && pendingCard!=null && pendingSafepayId==null) {
+                pendingSafepayId=pendingCard.getString("id")
+                section=2
+            }
+        }
         when(section) {
             0 -> {
                 QuietCard {
@@ -162,7 +184,8 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                         Text(readableLabel(subscription.getString("status")),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                         Text("${subscription.getString("current_period_start").take(10)} – ${subscription.getString("current_period_end").take(10)}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(!subscription.isNull("next_plan_id"))Text("Next cycle: ${readableLabel(subscription.getString("next_plan_id"))}. Payment required.",style=MaterialTheme.typography.bodySmall)
-                        if(subscription.optBoolean("cancel_at_period_end"))Text("Ends after this period. Existing reports remain available.",style=MaterialTheme.typography.bodySmall)
+                        if(subscription.getString("plan_id").startsWith("creem-")) Text("One-time payment. No automatic renewal.")
+                        else if(subscription.optBoolean("cancel_at_period_end"))Text("Ends after this period. Existing reports remain available.",style=MaterialTheme.typography.bodySmall)
                         else TextButton(enabled=busy==null,onClick={cancelOpen=true}) { Text("Cancel subscription") }
                     }
                 }
@@ -197,10 +220,16 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
             1 -> {
                 if(!BuildConfig.DIRECT_CREEM_CHECKOUT) billing.plans.optString("payment_notice").takeIf { it.isNotBlank() }?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant) }
                 val plans=billing.plans.getJSONArray("plans")
+                if(BuildConfig.DIRECT_CREEM_CHECKOUT) {
+                    if(pendingCard!=null) TextButton(onClick={section=2}) { Text("Payment pending · View payments") }
+                    else if(current!=null) TextButton(onClick={section=0}) { Text("View active plan") }
+                    else if((0 until plans.length()).none { plans.getJSONObject(it).optString("provider")=="creem_live" && plans.getJSONObject(it).optBoolean("checkout_available") })
+                        Text("Card payments are unavailable. Check Easypaisa for other options.")
+                }
                 for(index in 0 until plans.length()) {
                     val plan=plans.getJSONObject(index)
                     if(BuildConfig.DIRECT_CREEM_CHECKOUT && plan.optString("provider")!="creem_live") continue
-                    key(session,plan.getString("id")) { PlanCard(vm,plan,selected?.id,current,safepay,safepayEnv,development,busy==null,onLaunchSafepay=::launchSafepayBrowser) { refresh++;section=2 } }
+                    key(session,plan.getString("id")) { PlanCard(vm,plan,selected?.id,current,safepay,safepayEnv,development,busy==null && pendingCard==null,onLaunchSafepay=::launchSafepayBrowser) { refresh++;section=2 } }
                 }
             }
             2 -> {
@@ -211,7 +240,7 @@ private fun BillingContent(vm:InspectionViewModel,session:ScreenSession) {
                         Text(transaction.optJSONObject("plan_snapshot")?.optString("name")?:readableLabel(transaction.getString("kind")),style=MaterialTheme.typography.titleMedium)
                         Text("${transaction.getString("currency")} ${transaction.getString("amount")}",style=MaterialTheme.typography.headlineSmall)
                         Text("${readableLabel(transaction.getString("status"))} · ${transaction.getString("created_at").take(10)}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        if(transaction.optString("fulfillment_status")=="REVIEW_REQUIRED")Text("Payment received. Report access needs support review.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                        if(transaction.optString("fulfillment_status")=="REVIEW_REQUIRED")Text("Payment needs review. Contact support with the transaction ID.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                         TextButton(enabled=busy==null,onClick={detailId=transaction.getString("id")}) { Text("Payment details") }
                     }
                 }
@@ -249,7 +278,8 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
     }
     QuietCard { Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(plan.getString("name"),style=MaterialTheme.typography.titleMedium);Text("${plan.getString("currency")} ${plan.getString("price")} · $reports reports${if(days>0)" / $days days" else ""}")
-        if(subscription!=null&&days>0&&subscription.getString("plan_id")!=plan.getString("id")&&!subscription.optBoolean("cancel_at_period_end"))TextButton(enabled=enabled,onClick={vm.action("Scheduling plan change") {
+        if(creemPlan && days>0) Text("One-time payment. No automatic renewal.")
+        if(!creemPlan&&subscription!=null&&days>0&&subscription.getString("plan_id")!=plan.getString("id")&&!subscription.optBoolean("cancel_at_period_end"))TextButton(enabled=enabled,onClick={vm.action("Scheduling plan change") {
             withContext(Dispatchers.IO) { api.call("subscriptions/${subscription.getString("id")}/change-plan","POST",JSONObject().put("plan_id",plan.getString("id"))) }
             session.requireCurrent(vm)
             onChanged();vm.notice.value="Plan change scheduled. Current access is retained; payment is required for the next cycle."
@@ -264,9 +294,10 @@ private fun PlanCard(vm:InspectionViewModel,plan:JSONObject,inspectionId:String?
         if(!creemPlan&&development&&(days==0||subscription==null))OutlinedButton(enabled=enabled&&(days>0||inspectionId!=null),onClick={checkoutOpen=true}) { Text("Test checkout") }
         if(days==0&&inspectionId==null)Text("Select an inspection to purchase its report.",style=MaterialTheme.typography.bodySmall)
     } }
-    if(safepayConfirmOpen)AlertDialog(onDismissRequest={safepayConfirmOpen=false},title={Text("$providerLabel checkout")},text={
+    if(safepayConfirmOpen)AlertDialog(onDismissRequest={safepayConfirmOpen=false},title={Text("$providerLabel checkout")},text={ Column {
+        if(creemPlan) Text("One-time payment. No automatic renewal.")
         Text("${plan.getString("name")}\n${plan.getString("currency")} ${plan.getString("price")}\n$reports reports${if(days>0)" for $days days" else "\nInspection: $inspectionId"}")
-    },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Opening checkout") {
+    } },confirmButton={TextButton(enabled=enabled,onClick={vm.action("Opening checkout") {
         val body=JSONObject().put("idempotency_key",checkoutKey).put("plan_id",plan.getString("id")).put("provider",provider)
         if(days==0)body.put("inspection_id",inspectionId)
         val tx=withContext(Dispatchers.IO) { JSONObject(api.call("payments/create","POST",body)) }
@@ -308,7 +339,10 @@ private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Uni
     }
     AlertDialog(onDismissRequest=onDismiss,title={Text("Transaction")},text={
         Column(Modifier.heightIn(max=500.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            error?.let {
+        Text(it,color=MaterialTheme.colorScheme.error)
+        TextButton(onClick={refresh++}) { Text("Retry") }
+    }
             if(detail==null&&error==null)Text("Loading…")
             detail?.let { t ->
                 SelectionText(id)
@@ -339,7 +373,7 @@ private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Uni
                 if(t.getString("status")=="PENDING") {
                     val provider = t.getString("provider")
                     if ((BuildConfig.DEBUG && provider in setOf("safepay", "creem")) ||
-                        (BuildConfig.DIRECT_CREEM_CHECKOUT && provider == "creem_live")) {
+                        (BuildConfig.DIRECT_CREEM_CHECKOUT && provider == "creem_live" && t.optBoolean("checkout_available",true))) {
                         Button(enabled=busy==null,onClick={vm.action("Opening checkout") {
                             val response=withContext(Dispatchers.IO) { JSONObject(api.call("payments/$id/checkout-url","POST")) }
                             session.requireCurrent(vm)
@@ -365,3 +399,14 @@ private fun TransactionDialog(vm:InspectionViewModel,id:String,onDismiss:()->Uni
         }
     },confirmButton={TextButton(onClick=onDismiss) { Text("Close") }})
 }
+
+
+internal fun trustedCreemCheckout(value:String):Boolean = runCatching {
+    val uri=java.net.URI(value)
+    uri.scheme=="https" && uri.normalize()==uri && !uri.rawPath.contains('%') &&
+        when(uri.rawAuthority) {
+            "www.creem.io","creem.io" -> uri.path.startsWith("/checkout/")
+            "checkout.creem.io" -> uri.path.length>1 && !uri.path.startsWith("/test")
+            else -> false
+        }
+}.getOrDefault(false)

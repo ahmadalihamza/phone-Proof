@@ -14,6 +14,7 @@ from .auth import current_user, require_admin, as_utc
 from .audit import audit
 from .inspections import Strict, owned
 from .config import settings
+from .payment_providers import TEST_PROVIDERS
 
 router=APIRouter(tags=['Billing'])
 
@@ -106,6 +107,7 @@ class PaymentAttempt(Base):
     transaction_id:Mapped[str]=mapped_column(ForeignKey('transactions.id'),unique=True)
     provider:Mapped[str]=mapped_column(String(30))
     provider_reference:Mapped[str|None]=mapped_column(String(100),nullable=True)
+    provider_order_id:Mapped[str|None]=mapped_column(String(100),nullable=True,unique=True,index=True)
     checkout_url:Mapped[str|None]=mapped_column(String(2048),nullable=True)
     status:Mapped[str]=mapped_column(String(30),default='PENDING')
     development_outcome:Mapped[str|None]=mapped_column(String(20),nullable=True)
@@ -197,7 +199,7 @@ def seed_plans(db):
 
 
 def lock_account(db,user):
-    return db.scalar(select(User).where(User.id==user.id).with_for_update())
+    return db.scalar(select(User).where(User.id==user.id).with_for_update().execution_options(populate_existing=True))
 
 
 def purchased_plan_name():
@@ -205,8 +207,16 @@ def purchased_plan_name():
     return func.coalesce(Transaction.plan_snapshot['name'].as_string(), Plan.name)
 
 
+def eligible_term():
+    if settings.app_env!='production':
+        return True
+    return Subscription.transaction_id.is_(None) | Subscription.transaction_id.not_in(
+        select(Transaction.id).where(Transaction.provider.in_(TEST_PROVIDERS)).correlate(None))
+
+
 def subscription(db,user):
-    sub=db.scalar(select(Subscription).where(Subscription.user_id==user.id,Subscription.status=='ACTIVE').order_by(Subscription.current_period_start.desc()).with_for_update())
+    active=select(Subscription).where(Subscription.user_id==user.id,Subscription.status=='ACTIVE',eligible_term())
+    sub=db.scalar(active.order_by(Subscription.current_period_start.desc()).with_for_update())
     if sub and as_utc(sub.current_period_end)<=utcnow():
         sub.status='CANCELLED' if sub.cancel_at_period_end else 'EXPIRED'
         audit(db,user.id,'SUBSCRIPTION_EXPIRED',data={'subscription_id':sub.id})
@@ -220,12 +230,13 @@ def entitlement(db,user,inspection=None):
         return {'can_generate_verified_report':True,'source':'purchased_report','remaining':0}
     if inspection:
         paid=db.scalar(select(Transaction).where(Transaction.user_id==user.id,Transaction.inspection_id==inspection.id,
+            Transaction.provider.not_in(TEST_PROVIDERS) if settings.app_env=='production' else True,
             Transaction.status=='PAID',Transaction.kind=='REPORT_PURCHASE',Transaction.fulfillment_status.in_(['FULFILLED','LEGACY'])))
         if paid:
             return {'can_generate_verified_report':True,'source':'purchase','transaction_id':paid.id,'remaining':1}
     from .credits import balance
     credits=balance(db,'user:'+user.id)
-    if credits:
+    if credits>0:
         return {'can_generate_verified_report':True,'source':'credit_wallet','remaining':credits}
     promo=db.scalar(select(Redemption).where(Redemption.user_id==user.id,Redemption.inspection_id.is_(None)))
     if promo:
@@ -233,7 +244,8 @@ def entitlement(db,user,inspection=None):
     sub=subscription(db,user)
     if sub:
         used=db.scalar(select(func.count()).select_from(Usage).where(Usage.subscription_id==sub.id))
-        remaining=max(0,sub.report_limit-used)
+        from .guests import reservations
+        remaining=max(0,sub.report_limit-used-reservations(db,sub.id))
         if remaining:
             return {'can_generate_verified_report':True,'source':'subscription','subscription_id':sub.id,'remaining':remaining}
     trial_used=db.scalar(select(func.count()).select_from(Usage).where(Usage.user_id==user.id,Usage.source=='trial'))
@@ -288,6 +300,11 @@ def consume_report_entitlement(db,user,inspection):
 def serialize_transaction(t):
     result={k:getattr(t,k) for k in ('id','kind','inspection_id','plan_id','amount','currency','status','provider','provider_reference','created_at','paid_at','plan_snapshot','fulfillment_status')}
     result['amount']=str(t.amount)
+    if t.provider in ('creem','creem_live'):
+        from .creem import configured
+        result['checkout_available']=bool(t.status=='PENDING' and t.provider_reference and
+            t.fulfillment_status!='REVIEW_REQUIRED' and configured(t.provider) and
+            (t.provider!='creem_live' or not settings.creem_live_sales_paused))
     for field in ('created_at','paid_at'):
         result[field]=as_utc(result[field]).isoformat() if result[field] else None
     return result
@@ -296,7 +313,7 @@ def serialize_transaction(t):
 @router.get('/plans')
 def plans(db=Depends(get_db, scope='function')):
     from .shop_models import CreditOffer
-    from .creem import LIVE_SUBSCRIPTIONS, SUBSCRIPTION_PROVIDERS, subscription_configured
+    from .creem import SUBSCRIPTION_PROVIDERS, SUBSCRIPTIONS, subscription_configured
     from .payment_providers import available_providers, safepay_configured
     providers = available_providers()
     if safepay_configured() and settings.safepay_environment == 'sandbox':
@@ -314,7 +331,8 @@ def plans(db=Depends(get_db, scope='function')):
     return {'plans':[{'id':p.id,'name':p.name,'price':str(p.price),'currency':p.currency,'report_limit':p.report_limit,'period_days':p.period_days}
             | ({'provider':SUBSCRIPTION_PROVIDERS[p.id],'checkout_available':subscription_configured(p.id)} if p.id in SUBSCRIPTION_PROVIDERS else {})
             for p in db.scalars(select(Plan).where(Plan.active.is_(True),~Plan.id.like('ep-%'),~Plan.id.in_(select(CreditOffer.plan_id))).order_by(Plan.price,Plan.id))
-            if p.id not in LIVE_SUBSCRIPTIONS or subscription_configured(p.id)],
+            if p.id not in SUBSCRIPTION_PROVIDERS or (subscription_configured(p.id) and
+                (p.currency,p.price,p.report_limit,p.period_days)==('USD',SUBSCRIPTIONS[p.id][1],SUBSCRIPTIONS[p.id][2],30))],
             'providers':providers,
             'safepay_environment':settings.safepay_environment if safepay_configured() else None,
             'payment_notice':notice}
@@ -373,7 +391,12 @@ def settle(transaction_id:UUID,data:DevelopmentSettlement,user=Depends(current_u
 @router.post('/payments/webhooks/{provider}')
 async def webhook(provider:str,request:Request,db=Depends(get_db, scope='function')):
     from .payments import process_webhook
-    return process_webhook(db,provider,await request.body(),dict(request.headers))
+    payload=bytearray()
+    async for chunk in request.stream():
+        if len(payload)+len(chunk)>65536:
+            raise HTTPException(413,'Webhook too large')
+        payload.extend(chunk)
+    return process_webhook(db,provider,bytes(payload),dict(request.headers))
 
 
 @router.get('/transactions')
@@ -447,7 +470,7 @@ class Renewal(Strict):
 def subscription_history(user=Depends(current_user),db=Depends(get_db, scope='function')):
     lock_account(db,user);subscription(db,user)
     return [{k:getattr(s,k) for k in ('id','plan_id','status','current_period_start','current_period_end','cancel_at_period_end','next_plan_id','report_limit')}
-            for s in db.scalars(select(Subscription).where(Subscription.user_id==user.id).order_by(Subscription.current_period_start.desc()).limit(100))]
+            for s in db.scalars(select(Subscription).where(Subscription.user_id==user.id,eligible_term()).order_by(Subscription.current_period_start.desc()).limit(100))]
 
 
 @router.post('/subscriptions/{subscription_id}/renew')
@@ -589,3 +612,79 @@ def configure_plan(data:PlanInput,user=Depends(require_admin),db=Depends(get_db,
         for k,v in data.model_dump(exclude={'create_only'}).items():setattr(p,k,v)
     audit(db,user.id,'PLAN_CONFIGURED',data={'plan_id':p.id})
     return {'id':p.id}
+
+
+class RecoverCheckout(Strict):
+    checkout_id: str = Field(pattern=r'^ch_[A-Za-z0-9_-]{1,97}$')
+
+
+@router.post('/admin/payments/{transaction_id}/recover-creem')
+def recover_creem(transaction_id:UUID, data:RecoverCheckout, admin=Depends(require_admin), db=Depends(get_db,scope='function')):
+    from .payments import reconcile_transaction
+    from .payment_providers import get_provider, ProviderUnavailable
+    t=db.get(Transaction,str(transaction_id))
+    if not t or t.provider!='creem_live':
+        raise HTTPException(404,'Order unavailable')
+    lock_account(db,db.get(User,t.user_id))
+    db.refresh(t)
+    a=db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id==t.id))
+    product=(t.plan_snapshot or {}).get('product_id')
+    if not a or not product or a.provider_reference or t.provider_reference or t.status!='PENDING':
+        raise HTTPException(409,'Order cannot be linked')
+    try:
+        record,_=get_provider(t.provider,db)._checkout(data.checkout_id,product)
+    except ProviderUnavailable:
+        raise HTTPException(503,'Checkout not verified') from None
+    if record['request_id']!=t.id:
+        raise HTTPException(409,'Checkout belongs to another order')
+    t.provider_reference=a.provider_reference=data.checkout_id
+    audit(db,admin.id,'CREEM_CHECKOUT_RECOVERED',data={'transaction_id':t.id})
+    reconcile_transaction(db,t,'ADMIN_RECOVERY')
+    if t.status == 'PENDING' and a.last_error:
+        # Roll back the tentative link so a transient verification failure is retryable.
+        raise HTTPException(503,'Checkout not verified. Retry recovery.')
+    return serialize_transaction(t)
+
+
+@router.post('/admin/payments/{transaction_id}/review-creem')
+def review_creem(transaction_id:UUID, admin=Depends(require_admin), db=Depends(get_db,scope='function')):
+    from .payment_providers import get_provider, ProviderUnavailable
+    t=db.get(Transaction,str(transaction_id))
+    if not t or t.provider!='creem_live' or t.kind!='SUBSCRIPTION_PURCHASE':
+        raise HTTPException(404,'Order unavailable')
+    lock_account(db,db.get(User,t.user_id))
+    db.refresh(t)
+    a=db.scalar(select(PaymentAttempt).where(PaymentAttempt.transaction_id==t.id))
+    if t.status=='REFUNDED':
+        return serialize_transaction(t)
+    if t.status!='PAID' or not a or not a.provider_order_id or not (t.plan_snapshot or {}).get('product_id'):
+        raise HTTPException(409,'Order needs manual reconciliation')
+    try:
+        status,ref,amount=get_provider(t.provider,db).reversal(t,a.provider_order_id)
+    except ProviderUnavailable:
+        raise HTTPException(409,'No confirmed reversal. Check Creem before retrying.') from None
+    if status=='DISPUTED':
+        if a.last_error!='DISPUTED':
+            a.last_error=status
+            audit(db,admin.id,'CREEM_DISPUTE_REVIEW',data={'transaction_id':t.id})
+        return {'status':status}
+    r=db.scalar(select(Refund).where(Refund.transaction_id==t.id))
+    if r and r.status=='PARTIAL' and amount<=r.amount:
+        return {'status':'PARTIAL'}
+    if not r:
+        r=Refund(transaction_id=t.id,reason='Creem merchant review')
+        db.add(r)
+    r.status=status
+    r.provider_refund_id=ref
+    r.amount=amount
+    r.completed_at=utcnow()
+    a.last_error=None if status=='REFUNDED' else 'PARTIAL_REFUND'
+    if status=='REFUNDED':
+        t.status=t.fulfillment_status='REFUNDED'
+        sub=db.scalar(select(Subscription).where(Subscription.transaction_id==t.id))
+        if sub:
+            sub.status='SUSPENDED'
+    db.add(PaymentEvent(transaction_id=t.id,provider=t.provider,kind='MERCHANT_REVIEW',
+                        previous_status='PAID',status=t.status))
+    audit(db,admin.id,'CREEM_'+status,data={'transaction_id':t.id,'amount':str(amount)})
+    return {'status':status}

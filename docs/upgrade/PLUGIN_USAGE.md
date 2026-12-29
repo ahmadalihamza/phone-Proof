@@ -20,3 +20,7 @@ Session inventory from exposed namespaces, skill manifests, executable discovery
 |Sites 1.2.9 and remix, website-builder, plugin-management, skill-creator/installer|No account or installation changes|Existing stack and hosting retained. Discovery via tool inventory.|
 |Google Drive 0.1.32 Drive/Docs/comments/Sheets/Slides, Gmail, contacts, calendar, Pages 0.1.50 space management, organization, comments, writing and schedules, ChatGPT Space|Not accessed, Google connectors later unavailable|No need to process unrelated private accounts. Owner recovery links not imported.|
 |Documents, PDF, presentations, spreadsheets, Excel Live, template creator, visualization, work-pets, hotline, Codex document control, pets|No account access attempted|Repository Markdown, programmatic PDF and QR tests and existing listing materials suffice. No requested office deliverable or related workflow.|
+
+## Guest implementation
+
+Used local Git and authenticated GitHub CLI for branch, checks and PR. Used the computer-use skill for Chrome availability, provider interfaces and hosted configuration checks. No credentials copied into logs or chats. Local Gradle, ADB, Playwright, Alembic, PostgreSQL and MinIO provided the engineering checks. No media generation, personal Drive data or mail needed. No general-purpose plugin was given sensitive material.

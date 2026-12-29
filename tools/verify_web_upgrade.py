@@ -34,7 +34,10 @@ def fixture(route):
     if not path.path.startswith("/api/"):
         return route.continue_()
     if path.path.endswith("/auth/me"):
-        return route.fulfill(json={"email": "buyer@example.test", "role": "buyer"})
+        return route.fulfill(json={"id":"fixture-buyer","email": "buyer@example.test", "role": "buyer"})
+    if path.path.endswith("/shop/guests"):
+        return route.fulfill(json={"plan":"Pro","expires":"2030-01-01T00:00:00Z","available":99,
+                                   "reserved":1,"used":0,"open":[]})
     if path.path.endswith("/shop/profile"):
         return route.fulfill(json={"shop": {"name": "Sample shop", "status": "APPROVED"}})
     if path.path.endswith("/reports"):
@@ -105,7 +108,49 @@ def verify(browser, origin, output, apk):
     expect(page.get_by_role("dialog")).to_be_hidden()
     page.get_by_role("button", name="Clear filters").click()
     expect(page.locator("input[name=q]")).to_have_value("")
+    # Local interception only. No provider checkout URL or external navigation.
+    orders = []
+    plans = [dict(provider="creem_live", id=key, name=name, price=price, currency="USD",
+                  report_limit=limit, period_days=30, checkout_available=True)
+             for key,name,price,limit in [("creem-pro-30d-live-v1","Pro","5.42",100),
+                                          ("creem-pro-plus-30d-live-v1","Pro Plus","7.23",150)]]
+
+    def billing_route(route):
+        path=urlsplit(route.request.url).path.split("/api/v1/")[1]
+        if path=="payments/create":
+            orders.append(route.request.post_data_json)
+            return route.fulfill(json={"status":"PENDING","id":"fixture-order"})
+        if path=="subscriptions/current":
+            return route.fulfill(body="null",content_type="application/json")
+        data={"transactions":[],"subscriptions/history":[],"billing/entitlements":{"source":"free","remaining":1},
+              "plans":{"providers":["creem_live"],"plans":plans},"credits/offers":{"offers":[]},
+              "credits/wallet":{"balance":0,"entries":[]}}
+        if path in data:
+            return route.fulfill(json=data[path])
+        return route.fallback()
+
+    page.route("**/api/v1/**",billing_route)
+    for index, plan in enumerate(plans):
+        page.goto(origin+"/user#billing")
+        pay=page.get_by_role("button",name="Pay with Creem",exact=True)
+        expect(pay).to_have_count(2)
+        fit(page)
+        pay.nth(index).click()
+        dialog=page.get_by_role("dialog")
+        expect(dialog).to_contain_text("USD "+plan["price"])
+        expect(dialog).to_contain_text("No automatic renewal.")
+        page.keyboard.press("Escape")
+        assert len(orders)==index
+        pay.nth(index).click()
+        dialog.get_by_role("button",name="Confirm purchase").click()
+        expect(page).to_have_url(origin+"/user#payments")
+        assert orders[index]["provider"]=="creem_live" and orders[index]["plan_id"]==plan["id"]
+        assert set(orders[index])=={"provider","plan_id","idempotency_key"}
+        expect(page.get_by_text("No payment transactions yet.")).to_be_visible()
+    page.unroute("**/api/v1/**",billing_route)
+    print("PASS isolated prepaid Pro and Pro Plus confirmations, cancellation and pending return")
     page.goto(origin + "/shop#invite")
+    expect(page.get_by_role("button", name="Create guest QR")).to_be_enabled()
     expect(page.get_by_role("button", name="Create invitation")).to_be_visible()
     fit(page)
     page.goto(origin + "/admin")

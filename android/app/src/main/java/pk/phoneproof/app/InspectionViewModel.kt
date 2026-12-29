@@ -14,8 +14,11 @@ import pk.phoneproof.app.ui.TouchCheckpoint
 import pk.phoneproof.diagnostics.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class InspectionViewModel(application:Application):AndroidViewModel(application) {
-    val db=PhoneProofDatabase.get(application)
+class InspectionViewModel(application:Application,val guestKey:String?):AndroidViewModel(application) {
+    constructor(application:Application):this(application,null)
+    val db=if(guestKey==null) PhoneProofDatabase.get(application) else
+        androidx.room.Room.databaseBuilder(application,PhoneProofDatabase::class.java,"guest-${UUID.fromString(guestKey)}.db")
+            .addMigrations(PhoneProofDatabase.MIGRATION_1_2,PhoneProofDatabase.MIGRATION_2_3,PhoneProofDatabase.MIGRATION_3_4).build()
     val api=Api(application)
     val engine=DiagnosticsEngine(application)
     val scoringRules=ScoringRulebook.load(application)
@@ -61,7 +64,7 @@ class InspectionViewModel(application:Application):AndroidViewModel(application)
             val gate=EligibilityFilter.evaluate(d.copy(permissions=emptyList()),p.api,p.features,emptySet())
             if(!gate.eligible)db.dao().record(LocalResult(UUID.randomUUID().toString(),i.id,d.id,Instant.now().toString(),DiagnosticRegistry.json.encodeToString(engine.result(d,gate.status?:DiagnosticStatus.NOT_ACCESSIBLE,emptyMap(),gate.reason))))
         }
-        SyncWorker.enqueue(getApplication())
+        if(guestKey==null) SyncWorker.enqueue(getApplication())
         readAutomatic(p,i.id,definitions)
     }
     fun select(i:LocalInspection) { if(canView(i)) { stop();selected.value=i } else notice.value="Sign in to the original account and server to open this inspection." }
@@ -73,7 +76,7 @@ class InspectionViewModel(application:Application):AndroidViewModel(application)
             if(item.serverFinalized)throw IllegalStateException("This cloud report is finalized. Start a new inspection to record more checks.")
             db.dao().record(LocalResult(UUID.randomUUID().toString(),id,d.id,r.completedAt,DiagnosticRegistry.json.encodeToString(r)))
         }
-        runCatching { SyncWorker.enqueue(getApplication()) }
+        runCatching { if(guestKey==null) SyncWorker.enqueue(getApplication()) }
     }
     fun save(d:DiagnosticDefinition,r:DiagnosticResult) { selected.value?.id?.let { saveFor(it,d,r) } }
     fun saveFor(inspectionId:String,d:DiagnosticDefinition,r:DiagnosticResult) { viewModelScope.launch {
@@ -99,7 +102,7 @@ class InspectionViewModel(application:Application):AndroidViewModel(application)
             results.forEach { r -> db.dao().record(LocalResult(UUID.randomUUID().toString(),inspectionId,r.checkId,r.completedAt,DiagnosticRegistry.json.encodeToString(r))) }
             if(touchDraft!=null)db.dao().setTouchCheckpoint(inspectionId,touchDraft.checkpoint?.let { DiagnosticRegistry.json.encodeToString(it) })
         }
-        runCatching { SyncWorker.enqueue(getApplication()) }
+        runCatching { if(guestKey==null) SyncWorker.enqueue(getApplication()) }
     }
     fun skip(d:DiagnosticDefinition) { save(d,engine.result(d,DiagnosticStatus.SKIPPED_BY_USER,emptyMap(),"Inspector intentionally skipped this check")) }
     fun run(d:DiagnosticDefinition) {
@@ -151,7 +154,7 @@ class InspectionViewModel(application:Application):AndroidViewModel(application)
     }
     fun stop() { testJob?.cancel() }
     fun sync() {
-        if(busy.value!=null) { SyncWorker.enqueue(getApplication());return }
+        if(busy.value!=null) { if(guestKey==null) SyncWorker.enqueue(getApplication());return }
         action("Syncing results") {
             val outcome=withContext(Dispatchers.IO) { SyncWorker.synchronize(getApplication()) }
             syncOutcome.value=outcome

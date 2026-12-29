@@ -14,6 +14,7 @@ from .billing import Plan, Refund, Subscription, Transaction, Usage, entitlement
 from .shop_models import Shop, ShopSession, CreditEntry, Notice, Ticket
 from .scoring import CURRENT_RULE_VERSION
 from .config import settings
+from .payment_providers import TEST_PROVIDERS
 
 router=APIRouter(tags=['Platform operations'])
 DB=Depends(get_db,scope='function')
@@ -76,14 +77,17 @@ def my_activity(user=Depends(current_user),db=DB):
         name=db.scalar(select(purchased_plan_name()).select_from(Plan)
                        .outerjoin(Transaction,Transaction.id==sub.transaction_id).where(Plan.id==sub.plan_id))
         used=db.scalar(select(func.count()).select_from(Usage).where(Usage.subscription_id==sub.id)) or 0
-        sub_info={'id':sub.id,'plan_id':sub.plan_id,'plan_name':name or sub.plan_id,
+        from .guests import reservations
+        held=reservations(db,sub.id)
+        sub_info={'reserved':held,'id':sub.id,'plan_id':sub.plan_id,'plan_name':name or sub.plan_id,
                   'status':sub.status,'current_period_start':sub.current_period_start,
                   'current_period_end':sub.current_period_end,'cancel_at_period_end':sub.cancel_at_period_end,
                   'next_plan_id':sub.next_plan_id,'report_limit':sub.report_limit,
-                  'reports_used':used,'reports_remaining':max(0,sub.report_limit-used)}
+                  'reports_used':used,'reports_remaining':max(0,sub.report_limit-used-held)}
     inspections_total=db.scalar(select(func.count()).select_from(Inspection).where(Inspection.owner_id==user.id)) or 0
     reports_total=db.scalar(select(func.count()).select_from(Report).join(Inspection,Report.inspection_id==Inspection.id).where(Inspection.owner_id==user.id)) or 0
-    pending_tx=db.scalar(select(func.count()).select_from(Transaction).where(Transaction.user_id==user.id,Transaction.status=='PENDING')) or 0
+    pending_tx=db.scalar(select(func.count()).select_from(Transaction).where(Transaction.user_id==user.id,Transaction.status=='PENDING',
+        Transaction.provider.not_in(TEST_PROVIDERS) if settings.app_env=='production' else True)) or 0
     unread_notices=db.scalar(select(func.count()).select_from(Notice).where(Notice.user_id==user.id,Notice.seen.is_(False))) or 0
     recent=db.execute(select(Inspection,Report.id,Report.public_token,Shop.name)
         .outerjoin(Report,Report.inspection_id==Inspection.id)
@@ -94,7 +98,8 @@ def my_activity(user=Depends(current_user),db=DB):
                    'created_at':i.created_at,'finalized_at':i.finalized_at,'report_id':rid,
                    'verification_url':(settings.public_report_base_url.rstrip('/')+'/r/'+ptok) if ptok else None,
                    'shared_shop':shop_name} for i,rid,ptok,shop_name in recent]
-    return {'account':{'id':user.id,'email':user.email,'display_name':user.display_name,'role':user.role,
+    return {'shop_status':db.scalar(select(Shop.status).where(Shop.owner_id==user.id)),
+            'account':{'id':user.id,'email':user.email,'display_name':user.display_name,'role':user.role,
                        'email_verified':user.email_verified_at is not None,'created_at':user.created_at},
             'stats':{'inspections':inspections_total,'finalized_reports':reports_total,
                      'credit_balance':balance(db,'user:'+user.id),'pending_transactions':pending_tx,
@@ -181,6 +186,11 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
     if target.email.endswith('@deleted.invalid'): raise HTTPException(409,'Account erased')
     if target.suspended!=int(data.suspended):
         target.suspended=int(data.suspended);target.session_version+=1
+        if target.suspended:
+            from .guests import revoke_shop
+            shop=db.scalar(select(Shop).where(Shop.owner_id==target.id).with_for_update())
+            if shop:
+                revoke_shop(db,shop)
         db.execute(update(RefreshToken).where(RefreshToken.user_id==target.id).values(revoked=1))
         audit(db,user.id,'ACCOUNT_STATUS_CHANGED',data={'target':target.id,'suspended':data.suspended,'reason':data.reason})
     return {'suspended':bool(target.suspended)}
@@ -188,12 +198,11 @@ def account_status(account_id:UUID,data:AccountState,user=Depends(require_admin)
 
 @router.get('/admin/platform')
 def platform(user=Depends(require_admin),db=DB):
-    from .payment_providers import TEST_PROVIDERS
     # Refund.transaction_id is unique. Aggregate orders and confirmed refunds in
     # one database snapshot so a concurrent settlement cannot skew net collected.
     sales=db.execute(select(Transaction.provider,Transaction.status,Transaction.currency,
                             func.count(),func.sum(Transaction.amount),func.coalesce(func.sum(Refund.amount),0))
-        .outerjoin(Refund,(Refund.transaction_id==Transaction.id) & (Refund.status=='REFUNDED'))
+        .outerjoin(Refund,(Refund.transaction_id==Transaction.id) & (Refund.status.in_(['REFUNDED','PARTIAL'])))
         .group_by(Transaction.provider,Transaction.status,Transaction.currency)
         .order_by(Transaction.currency,Transaction.provider,Transaction.status)).all()
     totals_by_currency={

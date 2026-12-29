@@ -78,6 +78,8 @@ def main(argv=None):
             'S3_BUCKET': '', 'S3_ACCESS_KEY': '', 'S3_SECRET_KEY': '', 'MFA_ENCRYPTION_KEY': secrets.token_hex(32),
             'ALLOWED_HOSTS': 'localhost,127.0.0.1',
         }
+        if args.browser_only:
+            environment['REQUIRE_COSMETIC']='false'  # Functional-only guest fixture on loopback.
         with (output / 'migrations.log').open('w', encoding='utf-8') as log:
             subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], cwd=ROOT / 'backend',
                            env=environment, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=120, creationflags=HIDDEN)

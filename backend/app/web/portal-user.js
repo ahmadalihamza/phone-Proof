@@ -28,6 +28,7 @@ async function startSafepayCheckout(planId, idempotencyKey, inspectionId = null)
 
 async function overview(root) {
   const data = await request("account/activity");
+  if(data.shop_status==="APPROVED") root.append(link("Inspect another phone","/shop#invite","button"));
   const sub = data.active_subscription;
   const ent = data.entitlement;
   const accessSummary = sub
@@ -134,14 +135,27 @@ function reportRow(r) {
   ];
 }
 
-async function billing(root) {
-  const [ent, plansResp, offersResp, wallet, sub, history] = await Promise.all([
+function openCreem(raw, provider) {
+  const url = new URL(raw);
+  const live = provider === "creem_live";
+  const valid = ["www.creem.io","creem.io"].includes(url.host)
+    ? url.pathname.startsWith(live ? "/checkout/" : "/test/checkout/")
+    : live ? url.host === "checkout.creem.io" && !url.pathname.startsWith("/test")
+           : ["checkout.creem.io","test-checkout.creem.io"].includes(url.host);
+  if (!valid || url.protocol !== "https:" || url.username || url.password || url.pathname.includes("%"))
+    throw Error("Checkout link unavailable. Contact support with your order reference.");
+  location.assign(url.href);
+}
+
+async function billing(root, user) {
+  const [ent, plansResp, offersResp, wallet, sub, history, orders] = await Promise.all([
     request("billing/entitlements"),
     request("plans"),
     request("credits/offers?audience=PERSONAL"),
     request("credits/wallet?audience=PERSONAL"),
     request("subscriptions/current"),
     request("subscriptions/history"),
+    request("transactions"),
   ]);
   const providers = plansResp.providers || [];
   const hasSafepay = providers.includes("safepay");
@@ -157,7 +171,8 @@ async function billing(root) {
 
   if (sub) {
     const subActions = group();
-    if (!sub.cancel_at_period_end) {
+    if (sub.plan_id.startsWith("creem-")) subActions.append(el("p","One-time payment. No automatic renewal."));
+    else if (!sub.cancel_at_period_end) {
       subActions.append(button("Cancel at period end", () => decide(
         "Cancel subscription",
         "Your remaining quota stays active until " + when(sub.current_period_end) + ".",
@@ -204,7 +219,7 @@ async function billing(root) {
         const idempotency_key = crypto.randomUUID();
         decide(test ? "Start Creem test checkout" : "Buy a report credit", "1 report credit · "+price+(test ? " · test funds" : ""), async()=>{
           const tx=await request("payments/create",{provider:o.provider,plan_id:o.id,idempotency_key});
-          if (tx.checkout_url) location.assign(tx.checkout_url);
+          if (tx.checkout_url) openCreem(tx.checkout_url,o.provider);
           else notice("Order pending. Open Payments & receipts to continue.");
         });
       })));
@@ -230,19 +245,21 @@ async function billing(root) {
         });
       }, hasSafepay ? "quiet" : ""));
     }
-    if (!hasSafepay && !hasDev) btns.append(el("small", "No payment provider configured."));
+    if (!hasSafepay && !hasDev) btns.append(el("small", "Credit purchases unavailable."));
     box.append(btns);
     offersGrid.append(box);
   }
-  root.append(panel("Personal credit packages", offersGrid));
 
+
+  const pending = orders.find(t => t.provider==="creem_live" && t.status==="PENDING" && t.kind==="SUBSCRIPTION_PURCHASE");
+  if (pending) root.append(panel(pending.fulfillment_status==="REVIEW_REQUIRED" ? "Contact support with this reference" : "Payment pending",el("p",pending.id),link("Check payment","#payments","button")));
   const subPlans = (plansResp.plans || []).filter(p => p.period_days > 0);
   if (subPlans.length) {
     const planGrid = el("div", null, "grid");
     for (const p of subPlans) {
       const box = panel(p.name, el("h3", `${p.currency} ${p.price}`), el("p", `${p.report_limit} inspection reports / ${p.period_days} days`));
       const btns = group();
-      if (sub && sub.plan_id !== p.id && !sub.cancel_at_period_end) {
+      if (!p.provider && sub && !sub.plan_id.startsWith("creem-") && sub.plan_id !== p.id && !sub.cancel_at_period_end) {
         btns.append(button("Schedule for next cycle", async () => {
           await request("subscriptions/" + sub.id + "/change-plan", {plan_id: p.id});
           await refresh();
@@ -250,12 +267,21 @@ async function billing(root) {
         }, "quiet"));
       }
       if (!sub) {
-        if (p.provider === "creem" && p.checkout_available) {
-          btns.append(button("Pay with Creem in test mode", () => decide("Start test checkout", `${p.name} · ${p.currency} ${p.price} · 30 days`, async () => {
-            const tx=await request("payments/create",{provider:"creem",plan_id:p.id,idempotency_key:crypto.randomUUID()});
-            if(tx.checkout_url) location.assign(tx.checkout_url);
-            else notice("Order pending. Open Payments & receipts to continue.");
-          })));
+        if (["creem_live","creem"].includes(p.provider) && providers.includes(p.provider) && p.checkout_available && !pending) {
+          const live = p.provider === "creem_live";
+          const terms = "One-time payment. No automatic renewal.";
+          box.append(el("p", terms, "muted"));
+          const intent = ["phoneproof",user.id,p.provider,p.id].join(":");
+          btns.append(button(live ? "Pay with Creem" : "Pay with Creem in test mode", () =>
+            decide(live ? "Confirm purchase" : "Start test checkout",
+              `${p.name} · ${p.currency} ${p.price} · ${p.report_limit} reports · ${p.period_days} days. ${terms}`, async () => {
+                const key = sessionStorage.getItem(intent) || crypto.randomUUID();
+                sessionStorage.setItem(intent,key);
+                const tx = await request("payments/create",{provider:p.provider,plan_id:p.id,idempotency_key:key});
+                sessionStorage.removeItem(intent);
+                if (tx.status==="PENDING" && tx.checkout_url) openCreem(tx.checkout_url,p.provider);
+                else location.hash="payments";
+              })));
         }
         if (hasSafepay && !p.provider) {
           btns.append(button(safepayLabel, () => {
@@ -282,6 +308,7 @@ async function billing(root) {
     root.append(panel("Subscription plans", el("p", plansResp.payment_notice || "", "muted"), planGrid));
   }
 
+  if (offersGrid.childElementCount) root.append(panel("Personal credit packages", offersGrid));
   root.append(panel("Promotion code", form([field("code", "Promo code", {pattern: "[A-Z0-9_-]{3,40}", placeholder: "PROMOCODE"})], "Redeem code", async d => {
     await request("promo/redeem", {code: d.code.trim().toUpperCase()});
     await refresh();
@@ -296,12 +323,13 @@ async function payments(root) {
   const rows = await request("transactions");
   const txRows = rows.map(t => {
     const actions = group();
-    if (t.status === "PENDING") {
-      if (["safepay", "creem", "creem_live"].includes(t.provider)) {
+    if (t.status === "PENDING" && (t.provider!=="creem" || t.checkout_available!==false)) {
+      if (["safepay", "creem", "creem_live"].includes(t.provider) && t.checkout_available!==false) {
         actions.append(button(t.provider === "creem_live" ? "Open Creem checkout" : t.provider === "safepay" ? "Open Safepay" : "Open test checkout", async () => {
           const res = await request("payments/" + t.id + "/checkout-url", {});
           if (res.checkout_url) {
-            location.assign(res.checkout_url);
+            if (t.provider==="safepay") location.assign(res.checkout_url);
+            else openCreem(res.checkout_url,t.provider);
           }
         }));
       }
@@ -315,7 +343,7 @@ async function payments(root) {
         actions.append(button("Cancel sandbox", () => decide("Cancel sandbox order", "Close order without granting access.", () => request("payments/" + t.id + "/development-settle", {outcome: "CANCELLED"})), "quiet"));
       }
     }
-    if (t.status === "PAID" && !["creem","creem_live","safepay"].includes(t.provider)) {
+    if (t.status === "PAID" && !["creem","safepay"].includes(t.provider)) {
       actions.append(button("Request refund", () => decide("Request refund", "An administrator will review your request.", reason => request("transactions/" + t.id + "/refund", {reason}), true), "quiet"));
     }
     if (["PAID", "REFUNDED"].includes(t.status)) {
@@ -323,15 +351,17 @@ async function payments(root) {
     }
     return [
       t.plan_snapshot?.name || label(t.kind),
+      t.id,
+      badge(t.fulfillment_status),
       `${t.currency} ${t.amount}`,
-      t.provider === "development" ? "Sandbox" : t.provider === "creem" ? "Creem Test Mode" : label(t.provider),
+      t.provider === "development" ? "Sandbox" : t.provider === "creem" ? "Creem Test Mode" : t.provider==="safepay" ? "Safepay sandbox" : label(t.provider),
       badge(t.status),
       when(t.created_at),
       actions,
     ];
   });
   root.append(panel("Transactions & receipts",
-    table(["Item", "Amount", "Provider", "Status", "Created", "Actions"], txRows, "No payment transactions yet.")));
+    table(["Item", "Reference", "Access", "Amount", "Provider", "Status", "Created", "Actions"], txRows, "No payment transactions yet.")));
 }
 
 async function profile(root, user) {
@@ -395,7 +425,7 @@ export async function renderUser(page, root, user) {
   if (page === "overview") return overview(root);
   if (page === "inspections") return inspections(root);
   if (page === "reports") return reports(root);
-  if (page === "billing") return billing(root);
+  if (page === "billing") return billing(root, user);
   if (page === "payments") return payments(root);
   if (page === "profile") return profile(root, user);
   const tickets = await request("account/tickets");

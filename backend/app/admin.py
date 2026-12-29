@@ -8,7 +8,7 @@ from .db import get_db,utcnow
 from .auth import require_admin,as_utc
 from .models import User,Inspection,Report,Audit
 from .billing import Plan,Subscription,Transaction,Refund,Promo,PaymentAttempt,Usage,purchased_plan_name
-from .shop_models import CreditEntry
+from .billing import eligible_term
 from .inspections import Strict
 from .audit import audit
 
@@ -25,7 +25,7 @@ def overview(user=Depends(require_admin),db=Depends(get_db, scope='function')):
                 Audit,Audit.actor_id==User.id).where(Audit.event.in_(SIGN_IN_EVENTS),Audit.created_at>=since,User.suspended==0)),
             'inspections':db.scalar(select(func.count()).select_from(Inspection)),
             'signed_reports':db.scalar(select(func.count()).select_from(Report)),
-            'active_subscriptions':db.scalar(select(func.count()).select_from(Subscription).where(Subscription.status=='ACTIVE',Subscription.current_period_end>utcnow())),
+            'active_subscriptions':db.scalar(select(func.count()).select_from(Subscription).where(eligible_term(),Subscription.status=='ACTIVE',Subscription.current_period_end>utcnow())),
             'paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider.not_in(TEST_PROVIDERS)))),
             'development_paid_total_pkr':str(db.scalar(select(func.coalesce(func.sum(Transaction.amount),0)).where(Transaction.status=='PAID',Transaction.currency=='PKR',Transaction.provider.in_(TEST_PROVIDERS)))),
             'development_payment_total_is_not_revenue':True}
@@ -51,12 +51,13 @@ def users(q:str='',role:str='',activity:str='',offset:int=Query(0,ge=0),limit:in
     user_ids=[u.id for u,_ in rows]
     inspection_counts=dict(db.execute(select(Inspection.owner_id,func.count()).where(Inspection.owner_id.in_(user_ids)).group_by(Inspection.owner_id)).all()) if user_ids else {}
     wallet_keys=['user:'+uid for uid in user_ids]
-    credit_balances=dict(db.execute(select(CreditEntry.wallet,func.coalesce(func.sum(CreditEntry.quantity),0)).where(CreditEntry.wallet.in_(wallet_keys)).group_by(CreditEntry.wallet)).all()) if wallet_keys else {}
+    from .credits import balances
+    credit_balances=balances(db,wallet_keys) if wallet_keys else {}
     subs_by_user={}
     if user_ids:
         active=(select(Subscription,purchased_plan_name()).join(Plan,Subscription.plan_id==Plan.id)
                 .outerjoin(Transaction,Subscription.transaction_id==Transaction.id)
-                .where(Subscription.user_id.in_(user_ids),Subscription.status=='ACTIVE')
+                .where(eligible_term(),Subscription.user_id.in_(user_ids),Subscription.status=='ACTIVE')
                 .order_by(Subscription.current_period_start.desc()))
         for sub,plan_name in db.execute(active):
             if sub.user_id not in subs_by_user and as_utc(sub.current_period_end)>now:
@@ -87,6 +88,8 @@ def subscriptions(q:str='',status:str='',offset:int=Query(0,ge=0),limit:int=Quer
         else_=Subscription.status)
     if status:
         query=query.where(effective==status)
+        if status=='ACTIVE':
+            query=query.where(eligible_term())
     rows=db.execute(query.add_columns(effective).order_by(
         Subscription.current_period_start.desc(),Subscription.id).offset(offset).limit(limit)).all()
     sub_ids=[sub.id for sub,*_ in rows]
@@ -115,20 +118,20 @@ def admin_plans(user=Depends(require_admin),db=Depends(get_db, scope='function')
 def billing(user=Depends(require_admin),db=Depends(get_db, scope='function')):
     now=utcnow()
     tx_rows=db.execute(select(Transaction,User.email).join(User,Transaction.user_id==User.id).order_by(Transaction.created_at.desc()).limit(200)).all()
-    sub_rows=db.execute(select(Subscription,User.email,purchased_plan_name())
+    sub_rows=db.execute(select(Subscription,User.email,purchased_plan_name(),Transaction.provider)
         .join(User,Subscription.user_id==User.id).join(Plan,Subscription.plan_id==Plan.id)
         .outerjoin(Transaction,Subscription.transaction_id==Transaction.id)
         .order_by(Subscription.current_period_start.desc(),Subscription.id).limit(200)).all()
     sub_ids=[s.id for s,*_ in sub_rows]
     usage_counts=dict(db.execute(select(Usage.subscription_id,func.count()).where(Usage.subscription_id.in_(sub_ids)).group_by(Usage.subscription_id)).all()) if sub_ids else {}
     return {'transactions':[{'id':t.id,'user_id':t.user_id,'user_email':email,'amount':str(t.amount),'currency':t.currency,'status':t.status,'provider':t.provider,'provider_reference':t.provider_reference,'fulfillment_status':t.fulfillment_status,'created_at':t.created_at} for t,email in tx_rows],
-            'payment_attempts':[{'transaction_id':a.transaction_id,'provider':a.provider,'status':a.status,'verification_count':a.verification_count,'last_checked_at':a.last_checked_at,'last_error':a.last_error} for a in db.scalars(select(PaymentAttempt).order_by(PaymentAttempt.created_at.desc()).limit(200))],
-            'refunds':[{'id':r.id,'transaction_id':r.transaction_id,'amount':str(r.amount),'status':r.status,'reason':r.reason} for r in db.scalars(select(Refund).order_by(Refund.created_at.desc()).limit(100))],
+            'payment_attempts':[{'transaction_id':a.transaction_id,'order_id':a.provider_order_id,'provider':a.provider,'status':a.status,'verification_count':a.verification_count,'last_checked_at':a.last_checked_at,'last_error':a.last_error} for a in db.scalars(select(PaymentAttempt).order_by(PaymentAttempt.created_at.desc()).limit(200))],
+            'refunds':[{'id':r.id,'transaction_id':r.transaction_id,'provider':provider,'amount':str(r.amount),'status':r.status,'reason':r.reason} for r,provider in db.execute(select(Refund,Transaction.provider).join(Transaction,Transaction.id==Refund.transaction_id).order_by(Refund.created_at.desc()).limit(100))],
             'subscriptions':[{'id':s.id,'user_id':s.user_id,'user_email':email,'plan_id':s.plan_id,'plan_name':plan_name,
                               'status':('CANCELLED' if s.cancel_at_period_end else 'EXPIRED') if s.status=='ACTIVE' and as_utc(s.current_period_end)<=now else s.status,
                               'current_period_start':s.current_period_start,'expires':s.current_period_end,
                               'cancel_at_period_end':s.cancel_at_period_end,'report_limit':s.report_limit,
-                              'reports_used':usage_counts.get(s.id,0)} for s,email,plan_name in sub_rows]}
+                              'provider':provider,'reports_used':usage_counts.get(s.id,0)} for s,email,plan_name,provider in sub_rows]}
 
 @router.get('/audit')
 def audit_events(q:str='',offset:int=Query(0,ge=0),limit:int=Query(200,ge=1,le=200),user=Depends(require_admin),db=Depends(get_db, scope='function')):

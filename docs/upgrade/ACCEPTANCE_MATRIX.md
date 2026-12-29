@@ -1,5 +1,16 @@
 # PhoneProof acceptance record
 
+## 22 Dec 2026 • verified downloads and dashboards
+
+- Chrome, read only, with the computer-use skill. Both in-progress inspections matched across user and admin by model, time and status. Neither was finalized. No individual measurement audit. Applied Mobbin redesign and plain-writing guidance without sharing private screens with external design services.
+- The original failed download had the right size but failed signature verification. The cause of the byte changes is unknown. Two independent release downloads matched the signed APK. `python tools/test_direct_site.py output/astra/verified-site.zip output/astra/remote-direct101.apk` exited 0. Chrome blocked same-length corruption, recovered on retry and saved an identical file. Public HTTPS checks on both hostnames and reassembly from all 17 apex parts exited 0. 70,522,137 bytes, SHA-256 `2cce26aaa128d88d444166c097d7e25475b176d14121404e422225bcfddbabe3`. Android browser save and installation from the new page remain untested.
+- `python tools/verify_web_upgrade.py --apk output/astra/remote-direct101.apk --output output/astra/webnew` and `python tools/verify_android_backend.py --browser-only --output output/astra/browsernew` exited 0 on isolated fixtures. Mobile and keyboard navigation, role denial, MFA and synthetic transfer review passed. After rollout, GET /ready, /admin and /user returned 200. Both portal scripts, shared script and CSS matched source after line-ending normalization.
+- Diagnostic preservation and workflow inventory checks exited 0 (376/326/61). Backend Ruff exited 0.
+- Backend `python -m pytest -q` exited 0 on temporary SQLite with 205 passed, 11 skipped and 3 warnings including an unwritable pytest cache. PostgreSQL passed separately in CI. Strict pip-audit remains red, see PROGRESS.md.
+- Android 1.0.2 `gradle --max-workers=2 --offline -PcomposePreview=false :app:assembleDebug :app:testDebugUnitTest :diagnostics:testDebugUnitTest :app:lintDebug --continue` exited 0. XML shows 59 app and 48 diagnostics tests passing, zero skips, lint 18 warnings and no errors. No device tests on this build.
+
+## Previous acceptance runs
+
 21 Dec 2026 PKT, Windows, branch codex/astra-readiness. Baseline de9d919. Worktree tested during implementation, code captured in 4ea0d14, 29d0d94, c9d7ffb and 53687dd. These are local results. No remote CI on this branch. Paths below are relative to the repository, short log names to output/astra. Keep local logs private. Use the repository .venv Python and bundled JDK 17 and Gradle 8.11.1. Each passing command returned 0 unless a separate runner criterion is given. Do not sum overlapping suites.
 
 |Criterion|Status|How verified and limits|
@@ -41,3 +52,31 @@ Run only with owner-authorized, unlocked device and a fresh isolated package. Fi
 $classes = 'pk.phoneproof.app.InspectionUxSmokeTest,pk.phoneproof.app.OfflinePersistenceTest,pk.phoneproof.app.LocalReportPersistenceTest,pk.phoneproof.app.ReviewBitmapTest,pk.phoneproof.app.ScannerDraftStoreTest,pk.phoneproof.app.AdvancedDiagnosticAcceptanceTest'
 .tools/platform-tools/adb.exe shell am instrument --user 0 -w -r -e class $classes pk.phoneproof.app.fixture.verification.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+## 28 Dec 2026 • domain routing
+
+- node tools/test_site_gateway.mjs --live-read passed local request boundary checks and eight live upstream page reads. python tools/package_direct_site.py output/astra/remote-direct101.apk output/astra/phoneoof-domain.zip and python tools/test_direct_site.py output/astra/phoneoof-domain.zip output/astra/remote-direct101.apk passed including corruption and retry. python tools/verify_android_backend.py --browser-only --output output/astra/domain-browser exited 0 on isolated fixtures.
+- Initial Cloudflare propagation mixed old redirects and new pages. Two subsequent HTTPS passes (exit 0) verified eight pages without redirects, six versioned assets identical to source, Google enabled and anonymous auth/me 401. www/user redirected to apex/user. Chrome rendered both user and shop forms including Google. Fresh authenticated login and real payments not performed. Creem status Under Review.
+
+
+## 29 Dec 2026 | Creem gates
+
+| Evidence | Status |
+|---|---|
+| Live merchant, exact product IDs, names, prices | Confirmed in dashboard. Payout setup unverified |
+| Product API, shipping settings and effective gross | Blocked on scoped key and store defaults |
+| Server settlement, replay, outage, pause, reversal | Local fixtures. Concurrent PostgreSQL race passed |
+| Easypaisa, both web selections and APK 1.0.1 checksum | Local browser checks passed |
+| Test Mode purchase against external Creem | Unverified. Requires separate isolated receiver and authorization |
+| Live webhook, worker, private storage and production launch | Blocked. See [operator procedure](CREEM_LIVE.md) |
+| Live customer settlement, device return, cross-device persistence | Unverified. Never initiate a live charge for acceptance |
+
+## 1.0.4 guest addition
+
+| Check | Evidence | Outcome |
+|---|---|---|
+| Owner, anonymous client and report | Disposable browser + service, model and progress, PDF, retry, quota 100 to 99 | PASS |
+| Two phones, both plan sizes | API tests, 100 to 98 and 150 to 148 after two reports each, five repeated PDFs per report | PASS |
+| Races | PostgreSQL, same/different invitations, personal spend, simultaneous cancellation and retry | PASS |
+| Physical acceptance | No camera or microphone authorization. No clean Direct upgrade permitted on an owner's active package. | UNVERIFIED |
+| Live rollout | Strict audit, service storage, actual backup and restore, credentials, webhook, independent review and external payment tests outstanding | BLOCKED |
