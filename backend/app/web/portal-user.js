@@ -28,6 +28,7 @@ async function startSafepayCheckout(planId, idempotencyKey, inspectionId = null)
 
 async function overview(root) {
   const data = await request("account/activity");
+  if(data.shop_status==="APPROVED") root.append(link("Inspect another phone","/shop#invite","button"));
   const sub = data.active_subscription;
   const ent = data.entitlement;
   const accessSummary = sub

@@ -35,6 +35,9 @@ def fixture(route):
         return route.continue_()
     if path.path.endswith("/auth/me"):
         return route.fulfill(json={"id":"fixture-buyer","email": "buyer@example.test", "role": "buyer"})
+    if path.path.endswith("/shop/guests"):
+        return route.fulfill(json={"plan":"Pro","expires":"2030-01-01T00:00:00Z","available":99,
+                                   "reserved":1,"used":0,"open":[]})
     if path.path.endswith("/shop/profile"):
         return route.fulfill(json={"shop": {"name": "Sample shop", "status": "APPROVED"}})
     if path.path.endswith("/reports"):
@@ -147,6 +150,7 @@ def verify(browser, origin, output, apk):
     page.unroute("**/api/v1/**",billing_route)
     print("PASS isolated prepaid Pro and Pro Plus confirmations, cancellation and pending return")
     page.goto(origin + "/shop#invite")
+    expect(page.get_by_role("button", name="Create guest QR")).to_be_enabled()
     expect(page.get_by_role("button", name="Create invitation")).to_be_visible()
     fit(page)
     page.goto(origin + "/admin")
