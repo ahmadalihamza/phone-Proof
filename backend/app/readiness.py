@@ -44,11 +44,8 @@ class ReadinessDatabase:
 
 
 def s3_client():
-    import boto3
-    from botocore.config import Config
-    return boto3.client('s3',endpoint_url=settings.s3_endpoint or None,region_name=settings.s3_region,
-        aws_access_key_id=settings.s3_access_key or None,aws_secret_access_key=settings.s3_secret_key or None,
-        config=Config(connect_timeout=1,read_timeout=1,retries={'max_attempts':0}))
+    from .object_store import client
+    return client(probe=True)
 
 
 def check_storage():

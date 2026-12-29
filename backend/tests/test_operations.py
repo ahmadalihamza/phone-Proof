@@ -213,19 +213,23 @@ def test_readiness_bounds_and_cancels_slow_redis_probe(monkeypatch):
     assert not healthy and checks['redis']=='unavailable' and redis.cancelled
 
 
-def test_storage_probe_checks_write_read_delete_and_closes_client(monkeypatch):
+@pytest.mark.parametrize("version", [None, "fixture-version"])
+def test_storage_probe_checks_write_read_delete_and_closes_client(monkeypatch,version):
     monkeypatch.setattr(settings,'s3_bucket','private-fixture')
     class Storage:
         def put_object(self,**kwargs):
             self.key=kwargs['Key'];self.payload=kwargs['Body']
             assert self.key.startswith('healthcheck/')
             assert kwargs['ServerSideEncryption']=='AES256'
+            return {"VersionId": version} if version else {}
         def get_object(self,**kwargs):
             assert kwargs['Key']==self.key
             self.body=io.BytesIO(self.payload)
             return {'Body':self.body}
         def delete_object(self,**kwargs):
             assert kwargs['Key']==self.key
+            assert kwargs.get("VersionId")==version
+            assert ("VersionId" in kwargs)==bool(version)
             self.deleted=True
         def close(self):
             self.closed=True

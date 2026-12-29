@@ -103,8 +103,8 @@ def quality_check(raw):
 
 
 def storage_client():
-    import boto3
-    return boto3.client('s3',endpoint_url=settings.s3_endpoint or None,region_name=settings.s3_region,aws_access_key_id=settings.s3_access_key or None,aws_secret_access_key=settings.s3_secret_key or None)
+    from .object_store import client
+    return client()
 
 
 def store_object(key,data):

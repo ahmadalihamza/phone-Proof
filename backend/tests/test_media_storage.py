@@ -9,6 +9,25 @@ from app import media
 from app.config import settings
 
 
+@pytest.mark.parametrize("host,b2", [
+    ("s3.us-east-005.backblazeb2.com", True),
+    ("s3.us-east-005.backblazeb2.com.example.org", False),
+    ("s3.amazonaws.com", False),
+])
+def test_probe_and_media_use_matching_transport(monkeypatch, host, b2):
+    import boto3
+    from app import readiness
+
+    monkeypatch.setattr(settings, "s3_endpoint", "https://" + host)
+    monkeypatch.setattr(boto3, "client", lambda service, **kw: kw["config"])
+    normal, probe = media.storage_client(), readiness.s3_client()
+    for config in (normal, probe):
+        assert config.request_checksum_calculation == ("when_required" if b2 else None)
+    assert probe.read_timeout == probe.connect_timeout == 1
+    assert probe.retries == {"max_attempts": 0}
+    assert normal.read_timeout > probe.read_timeout
+
+
 def test_expanded_sanitized_image_round_trips_s3_without_truncation(monkeypatch):
     image = Image.fromarray(np.random.default_rng(17).integers(0, 256, (4800, 4900, 3), dtype=np.uint8))
     incoming = io.BytesIO()
