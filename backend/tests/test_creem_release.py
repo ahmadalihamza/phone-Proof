@@ -64,6 +64,35 @@ def paid(g):
         type="onetime",product=PRODUCT,status="paid",currency="USD",amount=542,amount_paid=542))
 
 
+def test_recovered_pending_checkout_resumes_without_duplicate_post(client, user, gateway):
+    from app.billing import recover_creem, RecoverCheckout
+    gateway["timeout"] = True
+    tx = start(client, user).json()
+    assert tx["fulfillment_status"] == "REVIEW_REQUIRED"
+    gateway["record"]["checkout_url"] = "https://creem.io/checkout/fixture"
+    with SessionLocal.begin() as db:
+        recovered = recover_creem(tx["id"], RecoverCheckout(checkout_id="ch_demo"), db.scalar(select(User)), db)
+        assert recovered["fulfillment_status"] == "PENDING"
+    resumed = start(client, user).json()
+    assert resumed["id"] == tx["id"] and resumed["checkout_url"] == gateway["record"]["checkout_url"]
+    assert gateway["posts"] == 1
+    assert client.get(API+"subscriptions/current", headers=user).json() is None
+
+
+def test_suspended_buyer_late_payment_requires_review(client, user, gateway):
+    from app.billing import Transaction
+    tx = start(client, user).json()
+    with SessionLocal.begin() as db:
+        db.get(User, db.get(Transaction, tx["id"]).user_id).suspended = 1
+    paid(gateway)
+    run_once(10)
+    with SessionLocal() as db:
+        order = db.get(Transaction, tx["id"])
+        assert (order.status, order.fulfillment_status) == ("PAID", "REVIEW_REQUIRED")
+        assert db.scalar(select(Subscription)) is None
+        assert db.scalars(select(PaymentReceipt)).one().transaction_id == order.id
+
+
 def deliver(client,g,age=7200):
     raw=json.dumps(dict(id="evt_delayed",eventType="checkout.completed",created_at=g.setdefault("ts",int(time.time()*1000))-age*1000,
                         object=g["record"])).encode()
@@ -216,3 +245,14 @@ def test_embedded_worker_retries_without_secret_logs(caplog, monkeypatch):
         asyncio.run(worker.watch_creem())
     assert calls==[(10,"creem_live")]*2
     assert "fixture-private" not in caplog.text
+
+def test_account_lock_reloads_suspension(client, user, gateway):
+    from app.billing import Transaction, lock_account
+    order = start(client, user).json()
+    with SessionLocal.begin() as db:
+        owner = db.get(User, db.get(Transaction, order["id"]).user_id)
+        assert not owner.suspended
+        db.execute(User.__table__.update().where(User.id == owner.id).values(suspended=1))
+        assert not owner.suspended
+        lock_account(db, owner)
+        assert owner.suspended

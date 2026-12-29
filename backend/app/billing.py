@@ -199,7 +199,7 @@ def seed_plans(db):
 
 
 def lock_account(db,user):
-    return db.scalar(select(User).where(User.id==user.id).with_for_update())
+    return db.scalar(select(User).where(User.id==user.id).with_for_update().execution_options(populate_existing=True))
 
 
 def purchased_plan_name():
@@ -640,6 +640,9 @@ def recover_creem(transaction_id:UUID, data:RecoverCheckout, admin=Depends(requi
     t.provider_reference=a.provider_reference=data.checkout_id
     audit(db,admin.id,'CREEM_CHECKOUT_RECOVERED',data={'transaction_id':t.id})
     reconcile_transaction(db,t,'ADMIN_RECOVERY')
+    if t.status == 'PENDING' and a.last_error:
+        # Roll back the tentative link so a transient verification failure is retryable.
+        raise HTTPException(503,'Checkout not verified. Retry recovery.')
     return serialize_transaction(t)
 
 

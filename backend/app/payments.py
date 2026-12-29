@@ -240,7 +240,11 @@ def issue_receipt(db, transaction):
 def fulfill(db, transaction):
     snapshot = transaction.plan_snapshot
     user = db.get(User, transaction.user_id)
-    if not snapshot:
+    if transaction.provider == 'creem_live' and user.suspended:
+        # Erasure also suspends the non-login identity. Retain the settlement and
+        # receipt, but route inaccessible purchases to the operator for review.
+        transaction.fulfillment_status = 'REVIEW_REQUIRED'
+    elif not snapshot:
         # Old rows lack a terms snapshot. Current mutable plan values cannot
         # establish what the customer bought at the historical checkout.
         transaction.fulfillment_status = 'REVIEW_REQUIRED'
@@ -340,6 +344,8 @@ def reconcile_transaction(db, transaction, kind='RECONCILIATION', *, event_id=No
     attempt.last_error = None
     attempt.status = observation.status
     if observation.status == 'PENDING':
+        if kind == 'ADMIN_RECOVERY' and transaction.provider == 'creem_live':
+            transaction.fulfillment_status = 'PENDING'
         return
     transaction.status = observation.status
     if observation.status == 'PAID':
