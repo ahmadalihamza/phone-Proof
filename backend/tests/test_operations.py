@@ -289,3 +289,27 @@ def test_compose_healthcheck_uses_host_aware_module():
     compose=(Path(__file__).parents[2]/'infra'/'docker-compose.yml').read_text()
     assert '"python", "-m", "app.healthcheck"' in compose
     assert 'urllib.request.urlopen' not in compose
+
+
+def test_storage_probe_bounds_success_and_failure_cost(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    now=[100]
+    probes=[]
+    def check():
+        probes.append(1)
+        if len(probes)==2:
+            raise RuntimeError("fixture")
+    monkeypatch.setattr(readiness,"monotonic",lambda:now[0])
+    monkeypatch.setattr(readiness,"check_storage",check)
+    probe=readiness.StorageProbe()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _:probe.check(),range(30)))
+    assert len(probes)==1
+    now[0]+=120
+    for _ in range(3):
+        with pytest.raises(RuntimeError):
+            probe.check()
+    assert len(probes)==2
+    now[0]+=120
+    probe.check()
+    assert len(probes)==3

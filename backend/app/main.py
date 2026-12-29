@@ -18,7 +18,7 @@ from .config import settings
 from .db import begin_write, engine, SessionLocal
 from . import guests, transfers, erasure, shops, credits, operations, portals
 from . import auth, google_auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
-from .readiness import dependency_status, ReadinessDatabase
+from .readiness import dependency_status, ReadinessDatabase, StorageProbe
 
 logger=logging.getLogger('phoneproof')
 logging.getLogger('httpx').setLevel(logging.WARNING)
@@ -46,6 +46,7 @@ async def lifespan(app):
         max_connections=settings.redis_max_connections) if settings.redis_url else None
     app.state.rate_redis=client
     app.state.readiness_database=database_probe
+    app.state.storage_probe=StorageProbe()
     async def maintenance():
         while True:
             try:
@@ -161,7 +162,7 @@ async def live():
 @app.get('/ready',include_in_schema=False)
 async def ready(request:Request):
     healthy,checks=await dependency_status(getattr(request.app.state,'rate_redis',None),
-        getattr(request.app.state,'readiness_database',None))
+        getattr(request.app.state,'readiness_database',None),getattr(request.app.state,'storage_probe',None))
     return JSONResponse({'status':'ready' if healthy else 'unavailable','checks':checks,'version':'1.0.0'},status_code=200 if healthy else 503)
 
 

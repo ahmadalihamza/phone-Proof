@@ -2,6 +2,8 @@
 import asyncio
 import secrets
 import tempfile
+from threading import Lock
+from time import monotonic
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
@@ -93,7 +95,31 @@ def check_signing():
     key.public_key().verify(key.sign(marker),marker)
 
 
-async def dependency_status(redis_client,database_probe=None):
+class StorageProbe:
+    """Coalesce public readiness polls. At most 720 S3 probes/day per steady worker."""
+    def __init__(self):
+        self.lock=Lock()
+        self.deadline=0.0
+        self.ok=False
+
+    def check(self):
+        if not self.lock.acquire(timeout=settings.readiness_timeout_seconds):
+            raise RuntimeError("Storage probe busy")
+        try:
+            if monotonic()>=self.deadline:
+                self.ok=False
+                try:
+                    check_storage()
+                    self.ok=True
+                finally:
+                    self.deadline=monotonic()+120
+            if not self.ok:
+                raise RuntimeError("Last storage check failed")
+        finally:
+            self.lock.release()
+
+
+async def dependency_status(redis_client,database_probe=None,storage_probe=None):
     timeout=settings.readiness_timeout_seconds
 
     async def checked(call,thread=False):
@@ -118,6 +144,8 @@ async def dependency_status(redis_client,database_probe=None):
     async def storage_status():
         if not settings.evidence_storage_enabled:
             return 'not_configured'
+        if settings.s3_bucket and storage_probe is not None:
+            return await checked(storage_probe.check,True)
         return await checked(check_storage,True)
 
     values=await asyncio.gather(checked(database_check,True),redis_status(),storage_status(),checked(check_signing,True))
