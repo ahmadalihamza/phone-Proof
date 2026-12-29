@@ -70,3 +70,13 @@ $classes = 'pk.phoneproof.app.InspectionUxSmokeTest,pk.phoneproof.app.OfflinePer
 | Test Mode purchase against external Creem | Unverified. Requires separate isolated receiver and authorization |
 | Live webhook, worker, private storage and production launch | Blocked. See [operator procedure](CREEM_LIVE.md) |
 | Live customer settlement, device return, cross-device persistence | Unverified. Never initiate a live charge for acceptance |
+
+## 1.0.4 guest addition
+
+| Check | Evidence | Outcome |
+|---|---|---|
+| Owner, anonymous client and report | Disposable browser + service, model and progress, PDF, retry, quota 100 to 99 | PASS |
+| Two phones, both plan sizes | API tests, 100 to 98 and 150 to 148 after two reports each, five repeated PDFs per report | PASS |
+| Races | PostgreSQL, same/different invitations, personal spend, simultaneous cancellation and retry | PASS |
+| Physical acceptance | No camera or microphone authorization. No clean Direct upgrade permitted on an owner's active package. | UNVERIFIED |
+| Live rollout | Strict audit, service storage, actual backup and restore, credentials, webhook, independent review and external payment tests outstanding | BLOCKED |

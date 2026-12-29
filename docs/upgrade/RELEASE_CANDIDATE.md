@@ -45,3 +45,9 @@ Search checks by name, category or ID. See units and inspector confirmations. Re
 ## 29 December 2026 | Direct 1.0.3 (4) | Local review only
 
 Code 225b432 on codex/creem-live-readiness. Signed output/astra/PhoneProof-Direct-1.0.3.apk matches the public signer. SHA-256 0E675B17A98AD7233E5CC61E8852BC15C40373EF1ED506A0D5FF95C23A19F235. No publication approval. Public version remains 1.0.1. output/astra/creem-final.zip contains the previous public APK and the proposed Pages routing, not the new candidate. Follow [production gates](CREEM_LIVE.md) before any distribution or payment activation. Recheck on an authorized device without clearing storage, replacing signing material, accessing private reports or running camera or microphone tests.
+
+## Direct 1.0.4 / versionCode 5
+
+Review only, no new release tag. Adds guest QR and manual entry, isolated resume and sharing, one reservation against the owner plan and shop progress. Includes earlier paused Creem work. See [operator guide](GUEST_INSPECTIONS.md) for deployment, rollback and limitations. Keep the existing 1.0.1 download and manifest intact. CI for e7e2967 passed Android, dashboards, PostgreSQL and backend tests. Strict dependency audit failed for Pillow. A production restore, storage, independent review, provider acceptance and clean install/upgrade demonstration remain mandatory.
+
+Local output/astra/PhoneProof-Direct-1.0.4.apk from e7e2967. 70,554,905 bytes. SHA-256 F4C032FA961B7DC2AE9E8360E1E7ADFCBE2BA529D79764FA71532AD244C8AB91. apksigner verified the same certificate as 1.0.1, SHA-256 bff845dd1caefb9f248e02384802e3623ef36d79f94ace4ba111d4e1d702e462. aapt confirmed pk.phoneproof.app.direct, code 5, API 29 to target 36, no debuggable flag. tools/verify_android_artifacts.py passed ZIP and 10 native library alignment checks. This does not verify runtime on a 16 KiB phone.
