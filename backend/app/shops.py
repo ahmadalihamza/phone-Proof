@@ -88,6 +88,8 @@ def decide(shop_id:UUID,data:Decision,user=Depends(require_admin),db=DB):
     previous=shop.status
     shop.status,shop.reason=data.status,data.reason.strip()
     if data.status=='SUSPENDED':
+        from .guests import revoke_shop
+        revoke_shop(db,shop)
         for invitation in db.scalars(select(ShopSession).where(ShopSession.shop_id==shop.id,ShopSession.state=='INVITED')):
             invitation.state='CANCELLED'
             invitation.token_hash=None
@@ -216,6 +218,8 @@ def sessions(q:str='',status:str='',start:date|None=None,end:date|None=None,offs
 def detail(session_id:UUID,user=Depends(current_user),db=DB):
     session=scoped_session(db,shop_for(db,user),session_id)
     value=summary(db,session)
+    from .shop_models import GuestHold
+    value['guest']=db.get(GuestHold,session.id) is not None
     if value['inspection_id']:
         i=db.get(Inspection,session.inspection_id)
         rows=latest(db,i)
@@ -242,6 +246,9 @@ def detail(session_id:UUID,user=Depends(current_user),db=DB):
 @router.post('/shop/sessions/{session_id}/cancel')
 def cancel_invitation(session_id:UUID,user=Depends(current_user),db=DB):
     s=scoped_session(db,shop_for(db,user),session_id)
+    from .shop_models import GuestHold
+    if db.get(GuestHold,s.id):
+        raise HTTPException(409,'Use the guest cancellation action')
     if s.state!='INVITED': raise HTTPException(409,'Only an open invitation can be cancelled')
     s.state,s.token_hash='CANCELLED',None
     audit(db,user.id,'SHOP_INVITATION_CANCELLED',data={'session_id':s.id})

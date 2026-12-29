@@ -30,6 +30,21 @@ class ShopSession(Base):
     consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class GuestHold(Base):
+    __tablename__ = "guest_holds"
+    session_id: Mapped[str] = mapped_column(ForeignKey("shop_sessions.id"), primary_key=True)
+    sponsor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    term_id: Mapped[str] = mapped_column(ForeignKey("subscriptions.id"), index=True)
+    inspection_key: Mapped[str] = mapped_column(String(36), default=uid, unique=True)
+    binding: Mapped[str | None] = mapped_column(String(64), unique=True)
+    consent_version: Mapped[str | None] = mapped_column(String(20))
+    until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    model: Mapped[str] = mapped_column(String(100), default="")
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    remaining: Mapped[int | None] = mapped_column(Integer)
+
+
 class CreditOffer(Base):
     __tablename__ = 'credit_offers'
     plan_id: Mapped[str] = mapped_column(ForeignKey('plans.id'), primary_key=True)

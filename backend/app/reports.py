@@ -89,7 +89,7 @@ def finalize(inspection_id:UUID,user=Depends(current_user),db=Depends(get_db, sc
     return issue_report(db,user,i)
 
 
-def issue_report(db,user,i,shop=None):
+def issue_report(db,user,i,shop=None,*,guest_term=None):
     from .shop_models import ShopSession, Notice
     old=db.scalar(select(Report).where(Report.inspection_id==i.id))
     if old:return report_state(db,old)
@@ -104,7 +104,11 @@ def issue_report(db,user,i,shop=None):
     cosmetics=evidence_summary(db,i)
     if settings.require_cosmetic and not cosmetics['complete']:
         raise HTTPException(409,{'reason':'Cosmetic evidence incomplete','missing':cosmetics['missing']})
-    if shop:
+    if guest_term:
+        from .billing import Usage
+        db.add(Usage(inspection_id=i.id,user_id=user.id,source='subscription',subscription_id=guest_term.id))
+        i.commercial_status='PAID'
+    elif shop:
         from .credits import spend
         spend(db,'shop:'+shop.id,i,user)
     else:

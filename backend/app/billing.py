@@ -244,7 +244,8 @@ def entitlement(db,user,inspection=None):
     sub=subscription(db,user)
     if sub:
         used=db.scalar(select(func.count()).select_from(Usage).where(Usage.subscription_id==sub.id))
-        remaining=max(0,sub.report_limit-used)
+        from .guests import reservations
+        remaining=max(0,sub.report_limit-used-reservations(db,sub.id))
         if remaining:
             return {'can_generate_verified_report':True,'source':'subscription','subscription_id':sub.id,'remaining':remaining}
     trial_used=db.scalar(select(func.count()).select_from(Usage).where(Usage.user_id==user.id,Usage.source=='trial'))

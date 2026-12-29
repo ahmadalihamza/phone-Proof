@@ -16,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy import text
 from .config import settings
 from .db import begin_write, engine, SessionLocal
-from . import transfers, erasure, shops, credits, operations, portals
+from . import guests, transfers, erasure, shops, credits, operations, portals
 from . import auth, google_auth, inspections, billing, billing_receipts, media, reports, admin, account_recovery
 from .readiness import dependency_status, ReadinessDatabase
 
@@ -50,6 +50,7 @@ async def lifespan(app):
         while True:
             try:
                 await asyncio.to_thread(erasure.cleanup)
+                await asyncio.to_thread(guests.cleanup)
             except Exception:
                 logging.error('Evidence maintenance failed. Retrying.')
             try:
@@ -82,7 +83,7 @@ async def lifespan(app):
 app=FastAPI(title='PhoneProof PK',version='1.0.0',lifespan=lifespan,docs_url='/docs' if not settings.hosted else None)
 if settings.hosted:
     app.add_middleware(TrustedHostMiddleware,allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(',') if host.strip()])
-for router in (auth.router,transfers.router,erasure.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
+for router in (auth.router,guests.router,transfers.router,erasure.router,google_auth.router,account_recovery.router,inspections.router,billing.router,billing_receipts.router,media.router,reports.router,shops.router,credits.router,operations.router):
     app.include_router(router,prefix='/api/v1')
 app.include_router(reports.public_router)
 app.include_router(admin.router)
@@ -122,7 +123,7 @@ async def guarded_response(request:Request,call_next):
         return JSONResponse({'detail':'Content-Length required for bounded image upload'},status_code=411)
     if length and (not length.isdigit() or int(length)>13*1024*1024):
         return JSONResponse({'detail':'Request too large'},status_code=413)
-    auth_route=request.url.path.startswith(('/api/v1/auth/','/api/v1/shop-pairing/','/web/auth/')) and request.url.path not in AUTH_READ_PATHS
+    auth_route=request.url.path.startswith(('/api/v1/auth/','/api/v1/shop-pairing/','/api/v1/guest/invite/','/web/auth/')) and request.url.path not in AUTH_READ_PATHS
     ip=request.client.host if request.client else 'unknown' # Trust proxy headers only with explicit uvicorn forwarded allowlist.
     bucket=hashlib.sha256((ip+('auth' if auth_route else 'api')).encode()).hexdigest()
     limit=20 if auth_route else 300
