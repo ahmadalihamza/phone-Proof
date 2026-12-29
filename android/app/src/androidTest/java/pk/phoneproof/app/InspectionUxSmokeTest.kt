@@ -77,6 +77,21 @@ class InspectionUxSmokeTest {
         }
     }
 
+    @Test fun guestEntryRejectsOtherCodesWithoutAccountOrCamera() {
+        assumeTrue(vm.api.vault.guestDraft()==null)
+        compose.onNodeWithText("Join shop inspection").performScrollTo().performClick()
+        compose.waitUntil(10000) { compose.onAllNodesWithText("Scan shop QR").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Scan shop QR").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("A".repeat(20))
+        compose.onNodeWithText("Review invitation").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("g1-"+"aaaa ".repeat(5))
+        compose.onNodeWithText("Review invitation").assertIsEnabled()
+        compose.onNodeWithText("Close").performScrollTo().performClick()
+        tab("Inspect").assertIsSelected()
+        assertNull(vm.api.vault.snapshot().tokens)
+        assertEquals(baselineIds,runBlocking(Dispatchers.IO){ vm.db.dao().inspections().map { it.id }.toSet() })
+    }
+
     @Test fun homeShowsThreeDestinationsAndClearActions() {
         tab("Inspect").assertIsSelected()
         tab("Reports").assertExists()

@@ -53,7 +53,7 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
             item {
                 Text(if(inspection.serverFinalized) "Inspection finalized" else "Check this phone", style = MaterialTheme.typography.headlineMedium)
                 if(!inspection.serverFinalized) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected=quick,onClick={quick=true},label={ Text("Quick") })
+                    if(vm.guestKey==null) FilterChip(selected=quick,onClick={quick=true},label={ Text("Quick") })
                     FilterChip(selected=!quick,onClick={quick=false},label={ Text("Comprehensive") })
                 }
                 Spacer(Modifier.height(8.dp))
@@ -89,7 +89,7 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
                 }
             }
             item {
-                Text(if(inspection.serverFinalized) "Cloud report saved · this inspection is locked"
+                Text(if(vm.guestKey!=null) "Saved here until you share" else if(inspection.serverFinalized) "Cloud report saved · this inspection is locked"
                     else if(rows.any { it.syncError != null }) "Saved on phone · sync needs attention"
                     else if(rows.any { !it.synced }) "Saved on phone · awaiting sync" else "Saved on phone",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -99,8 +99,8 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
                 OutlinedButton(onClick = { onWorkflow(stage) }, enabled = !busy && !inspection.serverFinalized, modifier = Modifier.fillMaxWidth()) { Text(stage.title) }
             }
             item {
-                if(!inspection.serverFinalized) OutlinedButton(onClick = onPair, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Add photos with another phone") }
-                if(!quick || inspection.serverFinalized)
+                if(vm.guestKey==null && !inspection.serverFinalized) OutlinedButton(onClick = onPair, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Add photos with another phone") }
+                if(vm.guestKey==null && (!quick || inspection.serverFinalized))
                     TextButton(onClick = onCloudReport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if(inspection.serverFinalized) "Open cloud report" else "Publish cloud report") }
             }
         }
@@ -112,7 +112,8 @@ fun InspectionStages(vm: InspectionViewModel, inspection: LocalInspection, rows:
                     quick -> "Quick stages reviewed. Other checks may be untested."
                     else -> "Stages reviewed. Check any unverified results before sharing."
                 }, style = MaterialTheme.typography.bodySmall)
-                if(next == null) Button(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if(quick || !autoDone) "Save partial report" else "Save report on phone") }
+                if(vm.guestKey!=null) OutlinedButton(onClick=onCloudReport,enabled=!busy,modifier=Modifier.fillMaxWidth()){ Text("Finish and share") }
+                else if(next == null) Button(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text(if(quick || !autoDone) "Save partial report" else "Save report on phone") }
                 else TextButton(onClick = { vm.saveLocalReport() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Save partial report") }
             }
         }

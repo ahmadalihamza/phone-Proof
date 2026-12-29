@@ -19,6 +19,23 @@ class TokenVault(context:Context):SessionStore {
     private val connection=context.getSharedPreferences("connection",Context.MODE_PRIVATE)
     private val alias="phoneproof-auth-v1"
     private fun configuredOrigin()=connection.getString("base",BuildConfig.API_BASE_URL).orEmpty()
+    private val guest=context.getSharedPreferences("guest",Context.MODE_PRIVATE)
+    internal fun guestDraft():org.json.JSONObject? {
+        val bytes=Base64.decode(guest.getString("draft",null) ?: return null,Base64.NO_WRAP)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,bytes.copyOfRange(0,12)))
+        cipher.updateAAD("guest-v1".toByteArray())
+        return org.json.JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12),Charsets.UTF_8))
+    }
+    internal fun saveGuest(draft:org.json.JSONObject?) {
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        val encrypted=draft?.let {
+            cipher.init(Cipher.ENCRYPT_MODE,key())
+            cipher.updateAAD("guest-v1".toByteArray())
+            Base64.encodeToString(cipher.iv+cipher.doFinal(it.toString().toByteArray()),Base64.NO_WRAP)
+        }
+        check(guest.edit().putString("draft",encrypted).commit())
+    }
     private fun key():SecretKey {
         val store=KeyStore.getInstance("AndroidKeyStore").also { it.load(null) }
         return (store.getKey(alias,null) as? SecretKey)?:KeyGenerator.getInstance("AES","AndroidKeyStore").apply {

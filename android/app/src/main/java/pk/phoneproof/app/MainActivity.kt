@@ -38,7 +38,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { PhoneProofTheme { PhoneProof(viewModel(), this) } }
+        setContent { PhoneProofTheme {
+            var guest by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            if(guest) GuestFlow(this,{ guest=false }) { vm,leave,finish ->
+                PhoneProof(vm,this,leave,finish)
+            } else PhoneProof(viewModel(),this,{ guest=true })
+        } }
     }
 }
 
@@ -48,7 +53,7 @@ private data class UnsavedObservation(val retry:()->Unit,val error:String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
+private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity,onGuest:()->Unit,guestFinish:(()->Unit)?=null) {
     var tab by rememberSaveable { mutableStateOf("Inspect") }
     var scanner by rememberSaveable { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
@@ -89,7 +94,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
     BackHandler(scanner || (tab == "Inspect" && selected != null)) {
-        if(scanner) scanner = false else if(details) details=false else { vm.stop(); vm.selected.value = null }
+        if(scanner) scanner = false else if(details) details=false else if(guestFinish!=null) onGuest() else { vm.stop(); vm.selected.value = null }
     }
     fun saveObserved(id:String,results:List<DiagnosticResult>,touchDraft:InspectionViewModel.TouchDraftUpdate?=null,onSaved:()->Unit={}) {
         vm.saveResults(id,results,touchDraft,onError={ error ->
@@ -167,6 +172,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
         }
     }
     fun finalizeReport() {
+        if(guestFinish!=null){ guestFinish();return }
         if(vm.api.vault.snapshot().tokens == null) { tab = "Account"; vm.notice.value = "Sign in to create your report."; return }
         val id = vm.selected.value?.id ?: return
         selected?.cloudVerificationUrl?.let { reportUrl=it;return }
@@ -182,12 +188,12 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
         }
     }
     Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { TopAppBar(title = { Text(if(scanner) "Scanner" else "PhoneProof", style = MaterialTheme.typography.titleLarge) },
+        topBar = { TopAppBar(title = { Text(if(guestFinish!=null) "Guest inspection" else if(scanner) "Scanner" else "PhoneProof", style = MaterialTheme.typography.titleLarge) },
             navigationIcon = { if(scanner || (tab == "Inspect" && selected != null)) IconButton(onClick = {
-                if(scanner) scanner = false else if(details) details=false else { vm.stop(); vm.selected.value = null }
+                if(scanner) scanner = false else if(details) details=false else if(guestFinish!=null) onGuest() else { vm.stop(); vm.selected.value = null }
             }) { AppIcon(AppSymbol.Back, "Back") } },
             actions = {
-                if(!scanner && tab == "Inspect" && selected != null) {
+                if(guestFinish==null && !scanner && tab == "Inspect" && selected != null) {
                     var menu by remember { mutableStateOf(false) }
                     IconButton(onClick = { menu = true }) { AppIcon(AppSymbol.More, "Inspection options") }
                     DropdownMenu(menu, { menu = false }) {
@@ -201,7 +207,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
                     }
                 }
             }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) },
-        bottomBar = { if(!scanner) Column {
+        bottomBar = { if(guestFinish==null && !scanner) Column {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                 listOf("Inspect" to AppSymbol.Inspect, "Reports" to AppSymbol.Reports, "Account" to AppSymbol.Account).forEach { (name, symbol) ->
@@ -224,7 +230,8 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
                 tab == "Account" -> AccountScreen(vm)
                 selected != null && vm.canView(selected!!) && details -> InspectionResults(vm, selected!!, rows, busy != null, ::start, ::pair, ::finalizeReport)
                 selected != null && vm.canView(selected!!) -> InspectionStages(vm,selected!!,rows,busy!=null,::openWorkflow,{ details=true },::pair,::finalizeReport)
-                else -> InspectHome(inspections.filter(vm::canView), busy != null, { details=false;vm.startInspection() }, { details=false;vm.select(it) }, { scanner = true }, { history = true })
+                guestFinish!=null -> TextButton(onClick=onGuest){ Text(busy ?: "Return to invitation") }
+                else -> InspectHome(onGuest,inspections.filter(vm::canView), busy != null, { details=false;vm.startInspection() }, { details=false;vm.select(it) }, { scanner = true }, { history = true })
             }
         }
     }
@@ -290,7 +297,7 @@ private fun PhoneProof(vm: InspectionViewModel, activity: MainActivity) {
 }
 
 @Composable
-private fun InspectHome(inspections: List<LocalInspection>, busy: Boolean, onNew: () -> Unit, onSelect: (LocalInspection) -> Unit, onScanner: () -> Unit, onHistory: () -> Unit) {
+private fun InspectHome(onGuest:()->Unit,inspections: List<LocalInspection>, busy: Boolean, onNew: () -> Unit, onSelect: (LocalInspection) -> Unit, onScanner: () -> Unit, onHistory: () -> Unit) {
     var guide by rememberSaveable { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -315,6 +322,7 @@ private fun InspectHome(inspections: List<LocalInspection>, busy: Boolean, onNew
                 }
             }
         } }
+        item { OutlinedButton(onClick=onGuest,enabled=!busy,modifier=Modifier.fillMaxWidth()) { Text("Join shop inspection") } }
         item { Surface(onClick = onScanner, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
             Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 AppIcon(AppSymbol.Scan, tint = MaterialTheme.colorScheme.primary)
@@ -463,7 +471,7 @@ private fun InspectionResults(vm: InspectionViewModel, inspection: LocalInspecti
                     Button(enabled = !busy && (progress.next != null || progress.ready), onClick = { progress.next?.let(onRun) ?: onFinalize() }, modifier = Modifier.weight(1f).height(52.dp)) {
                         Text(if(progress.ready) "Create report" else if(progress.next != null) "Continue inspection" else "No measured checks", Modifier.weight(1f)); AppIcon(AppSymbol.Next)
                     }
-                    OutlinedIconButton(onClick = onPair, enabled = !busy, modifier = Modifier.size(52.dp), shape = MaterialTheme.shapes.medium) { AppIcon(AppSymbol.Scan, "Pair scanner for photos") }
+                    if(vm.guestKey==null) OutlinedIconButton(onClick = onPair, enabled = !busy, modifier = Modifier.size(52.dp), shape = MaterialTheme.shapes.medium) { AppIcon(AppSymbol.Scan, "Pair scanner for photos") }
                     }
                 }
             }
