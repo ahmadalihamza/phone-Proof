@@ -1,5 +1,5 @@
-import io
-from PIL import Image
+import numpy as np
+import cv2
 from sqlalchemy import select
 from app.config import settings
 from app.db import SessionLocal
@@ -35,9 +35,8 @@ def test_review(client,user,monkeypatch):
                             report_limit=100,current_period_end=utcnow()+timedelta(days=30)))
     assert not client.get(api+'transfers',headers=user).json()['active']
     plan=client.get(api+'transfers',headers=user).json()['plans'][0]
-    img=io.BytesIO()
-    Image.new('RGB',(300,400)).save(img,'PNG')
-    def submit(headers,ref='12345678',file=img.getvalue()):
+    img=cv2.imencode('.png', np.full((400,300,3),0,np.uint8))[1].tobytes()
+    def submit(headers,ref='12345678',file=img):
         return client.post(api+'transfers',headers=headers,data={'reference':ref,'plan_id':plan['id'],'terms':plan['terms']},
                            files={'proof':('proof.png',file,'image/png')})
     assert submit(user,file=b'bad').status_code==422
@@ -134,12 +133,11 @@ def test_pending_subscription_blocks_competing_payment_channel(client,user,monke
     plan=client.get(base+'transfers',headers=user).json()['plans'][0]
     pending=checkout(client,user)
     assert client.get(base+'transfers',headers=user).json()['plans']==[]
-    proof=io.BytesIO()
-    Image.new('RGB',(200,300)).save(proof,'PNG')
+    proof=cv2.imencode('.png', np.full((300,200,3),0,np.uint8))[1].tobytes()
     def submit():
         return client.post(base+'transfers',headers=user,
                            data=dict(plan_id=plan['id'],terms=plan['terms'],reference='123456789'),
-                           files={'proof':('proof.png',proof.getvalue(),'image/png')})
+                           files={'proof':('proof.png',proof,'image/png')})
     assert submit().status_code==409
     settle(client,user,pending,'FAILED')
     assert submit().status_code==200

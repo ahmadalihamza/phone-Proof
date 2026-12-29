@@ -86,6 +86,7 @@ function guestInvitations(root) {
         stats([["Used",v.used],["Reserved",v.reserved],["Available",v.available]]));
       status.textContent=v.reason || "One plan inspection reserved on consent. Used only when the report is signed.";
       make.disabled=!v.available || v.open.length>=5;
+      make.dataset.locked=String(make.disabled);
       const snapshot=JSON.stringify(v.open);
       if(snapshot!==previous) {
         sessions.replaceChildren(...v.open.map(card));
@@ -110,6 +111,7 @@ function guestInvitations(root) {
       failures++;
       status.textContent="Could not refresh guest sessions. Reopen New inspection to retry.";
       make.disabled=true;
+      make.dataset.locked="true";
     }
     if(revision!==generation || failures>=4 || (!tracking.size && !failures))return;
     let seconds=0;

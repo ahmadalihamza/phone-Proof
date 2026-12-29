@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import html
-import io
 import json
 import logging
 import secrets
@@ -102,7 +101,8 @@ def issue_report(db,user,i,shop=None,*,guest_term=None):
     scoring=score(i.definitions,results,i.score_rule_version)
     if scoring['functional_score'] is None:raise HTTPException(409,'No conclusive functional checks')
     cosmetics=evidence_summary(db,i)
-    if settings.require_cosmetic and not cosmetics['complete']:
+    functional_guest = guest_term is not None and shop is not None and settings.guest_functional_only
+    if settings.require_cosmetic and not functional_guest and not cosmetics['complete']:
         raise HTTPException(409,{'reason':'Cosmetic evidence incomplete','missing':cosmetics['missing']})
     if guest_term:
         from .billing import Usage
@@ -128,6 +128,8 @@ def issue_report(db,user,i,shop=None,*,guest_term=None):
                'evidence_hashes':[x['sha256'] for x in cosmetics['images']]},
              'masked_imei':'***********'+i.imei_last4 if i.imei_last4 else None,'pta_status':i.pta_status,
              'disclaimer':'Observed condition at inspection time only. Platform metadata is not tested functionality. Human confirmations are not laboratory certification. No OEM authenticity, battery lifespan, hidden liquid damage, future reliability or official PTA lookup is claimed.'}
+    if guest_term is not None and not cosmetics['complete']:
+        payload['disclaimer']='Guest functional inspection only. Cosmetic condition was not assessed. '+payload['disclaimer']
     if i.score_rule_version>=2:
         payload['overall']=overall_score(scoring['functional_score'],cosmetics['cosmetic_score'],i.score_rule_version)
     payload['analysis'] = analyze(results)
@@ -174,28 +176,21 @@ def report(report_id:UUID,user=Depends(current_user),db=Depends(get_db, scope='f
 
 
 def generate_pdf(report,revoked=False,superseded=False):
-    import qrcode
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image, KeepTogether
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    output=io.BytesIO();styles=getSampleStyleSheet()
-    styles.add(ParagraphStyle(name='SmallText',fontSize=8,leading=11,spaceAfter=4))
-    styles['Title'].textColor=colors.HexColor('#123c36')
-    styles['Heading2'].keepWithNext=True
+    from .imaging import qr_png
+    from .pdf_layout import render
     p=report.payload
     enough=p['score']['coverage_percent']>=settings.condition_min_coverage
     conclusion='Grade '+str(p['score']['grade']) if enough else 'Insufficient evidence'
-    doc=SimpleDocTemplate(output,pagesize=A4,rightMargin=36,leftMargin=36,topMargin=40,bottomMargin=40,title='PhoneProof verified condition report')
-    def para(value,style='BodyText'):return Paragraph(html.escape(str(value)),styles[style])
+    def para(value,style='BodyText'):
+        return [style,str(value)]
     display_status='REVOKED' if revoked else 'SUPERSEDED' if superseded else 'Server signature verified' if verify_signature(report) else 'INVALID SIGNATURE'
     flow=[para('PhoneProof PK','Title'),para('Verified device condition report','Heading2'),para(display_status,'Heading2'),
-          para('Report '+report.id,'SmallText'),para(p['finalized_at'],'SmallText'),Spacer(1,10),
+          para('Report '+report.id,'SmallText'),para(p['finalized_at'],'SmallText'),
           para(p['device']['manufacturer']+' '+p['device']['model'],'Heading1'),para('Android '+p['device']['release']+' / API '+p['device']['api']),
           para('Functional score: '+str(p['score']['functional_score'])+' / 100 | '+conclusion,'Heading2'),
           para('Conclusive weighted coverage: '+str(p['score']['coverage_percent'])+'%. Excluded and incomplete checks remain listed.'),
-          para('Cosmetic score: '+str(p['cosmetic']['score'])+(' | Grade '+p['cosmetic']['grade'] if p['cosmetic'].get('grade') else '')+' | '+p['cosmetic']['method'],'Heading2'),
-          para('IMEI: '+str(p['masked_imei'] or 'Not provided')+' | PTA: '+p['pta_status']),Spacer(1,10)]
+          para('Cosmetic score: '+(str(p['cosmetic']['score']) if p['cosmetic']['score'] is not None else 'Not graded')+(' | Grade '+p['cosmetic']['grade'] if p['cosmetic'].get('grade') else '')+' | '+p['cosmetic']['method'],'Heading2'),
+          para('IMEI: '+str(p['masked_imei'] or 'Not provided')+' | PTA: '+p['pta_status'])]
     if p.get('shop_name'): flow.append(para('Inspecting shop · '+p['shop_name'],'SmallText'))
     if p['score'].get('critical_failures'): flow.append(para('Critical issues recorded. Review the failed checks below.','Heading2'))
     overall=p.get('overall',{})
@@ -211,9 +206,7 @@ def generate_pdf(report,revoked=False,superseded=False):
             category_rows.append([para(category['title'],'SmallText'),para(str(category['weight_percent'])+'%','SmallText'),
                                   para('Not measured' if category['score'] is None else str(category['score'])+'/100','SmallText'),
                                   para(str(category['coverage_percent'])+'%','SmallText')])
-        category_table=Table(category_rows,colWidths=[238,65,110,110],repeatRows=1,hAlign='LEFT')
-        category_table.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e7f0ec')),('BOTTOMPADDING',(0,0),(-1,-1),6)]))
-        flow.append(category_table)
+        flow.append(['categories',[[v[1] for v in row] for row in category_rows]])
         titles={check['check_id']:check['title'] for check in p['checks']}
         for loss in p['score']['point_losses']:
             flow.append(para(f"{titles.get(loss['check_id'],loss['check_id'])}: {loss['points_lost']} weighted points lost.",'SmallText'))
@@ -235,29 +228,16 @@ def generate_pdf(report,revoked=False,superseded=False):
                 measured='; '.join(f'{k}: {v}' for k,v in r.get('measured_value',{}).items())
                 detail=r['title']+ (' | '+measured if measured else '')
                 rows.append([para(detail,'SmallText'),para(r['status'].replace('_',' '),'SmallText'),para(r['method'].replace('_',' ')+' / v'+str(r['definition_version'])+' | '+r['completed_at'],'SmallText')])
-        table=Table(rows,colWidths=[235,115,173],repeatRows=1,hAlign='LEFT',splitInRow=1)
-        table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e7f0ec')),('VALIGN',(0,0),(-1,-1),'TOP'),('LINEBELOW',(0,0),(-1,0),0.5,colors.grey),('BOTTOMPADDING',(0,0),(-1,-1),7),('TOPPADDING',(0,0),(-1,-1),7),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f7f9f8')])]))
-        flow.append(KeepTogether([heading,table]))
+        flow.extend([heading,['table',[[v[1] for v in row] for row in rows]]])
     flow.append(para('Cosmetic observations','Heading2'))
     flow += [para(f['severity']+' '+f['defect'].replace('_',' ')+' ('+f['source']+')') for f in p['cosmetic']['findings']]
-    if not p['cosmetic']['findings']:flow.append(para('No defects annotated in the signed review. AI status: '+p['cosmetic']['ai_status']))
-    qr=io.BytesIO()
-    symbol=qrcode.QRCode(box_size=7,border=5,error_correction=qrcode.constants.ERROR_CORRECT_M)
-    symbol.add_data(settings.public_report_base_url.rstrip('/')+'/r/'+report.public_token)
-    symbol.make()
-    symbol.make_image().save(qr,format='PNG')
-    qr.seek(0)
-    verification=Table([[Image(qr,width=108,height=108),[
-        para('SHA-256: '+report.hash,'SmallText'),
-        para('Ed25519 signature: '+report.signature,'SmallText'),
-        para('Signing key version: '+report.key_version,'SmallText')]]],colWidths=[124,399])
-    verification.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),0)]))
-    flow.append(KeepTogether([Spacer(1,12),para('Verify this report','Heading2'),verification,Spacer(1,8),para(p['disclaimer'],'SmallText')]))
-    def footer(canvas,doc):
-        canvas.saveState();canvas.setFont('Helvetica',8);canvas.setFillColor(colors.grey)
-        canvas.drawString(36,22,'PhoneProof PK | '+report.id);canvas.drawRightString(A4[0]-36,22,str(doc.page));canvas.restoreState()
-    doc.build(flow,onFirstPage=footer,onLaterPages=footer)
-    return output.getvalue()
+    if p['cosmetic']['score'] is None:flow.append(para('Cosmetic condition not graded.'))
+    elif not p['cosmetic']['findings']:flow.append(para('No defects annotated in the signed review. AI status: '+p['cosmetic']['ai_status']))
+    qr=qr_png(settings.public_report_base_url.rstrip('/')+'/r/'+report.public_token,7,5)
+    flow.append(['verify',['SHA-256: '+report.hash,'Ed25519 signature: '+report.signature,
+                           'Signing key version: '+report.key_version]])
+    flow.append(para(p['disclaimer'],'SmallText'))
+    return render(flow,'PhoneProof verified condition report',report.id,qr)
 
 
 @router.get('/reports/{report_id}/pdf')

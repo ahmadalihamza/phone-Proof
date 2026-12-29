@@ -1,14 +1,13 @@
 """Direct distribution only. A proof is a claim until a reviewer matches the deposit."""
 import hashlib
 from decimal import Decimal
-import io
 import secrets
 from typing import Literal
 from uuid import UUID
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Response, UploadFile
-from PIL import Image
+from .imaging import decode, jpeg, thumbnail
 from pydantic import Field
 from sqlalchemy import Column, DateTime, ForeignKey, LargeBinary, String, JSON, select, func
 from sqlalchemy.exc import IntegrityError
@@ -110,18 +109,14 @@ def sanitize(file):
     if len(raw)>2_000_000:
         raise HTTPException(413,'Screenshot too large')
     try:
-        with Image.open(io.BytesIO(raw), formats=['PNG','JPEG','WEBP']) as im:
-            if im.width*im.height>5000000 or min(im.size)<100:
-                raise ValueError()
-            im.thumbnail((1400,1400))
-            out=io.BytesIO()
-            img=im.convert('RGB')
-            img.info.clear()
-            img.save(out,'JPEG',quality=82)
-            if out.tell()>600000:
-                raise ValueError()
-            return out.getvalue()
-    except (ValueError,OSError,Image.DecompressionBombError):
+        image=decode(raw,5_000_000)
+        if min(image.shape[:2])<100:
+            raise ValueError()
+        out=jpeg(thumbnail(image,1400),82)
+        if len(out)>600000:
+            raise ValueError()
+        return out
+    except (ValueError,OSError):
         raise HTTPException(422,'Choose a clear receipt screenshot under 2 MB') from None
 
 

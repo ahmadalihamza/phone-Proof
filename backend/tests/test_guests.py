@@ -66,6 +66,10 @@ def counts(client,owner):
 @pytest.mark.parametrize('limit',[100,150])
 def test_guest_cycle(client,monkeypatch,user,limit):
     owner,admin,shop=setup(client,monkeypatch,limit)
+    if limit==150:
+        monkeypatch.setattr(settings,'require_cosmetic',True)
+        assert client.post(API+'/shop/guests',headers=owner,json={}).status_code==409
+        monkeypatch.setattr(settings,'guest_functional_only',True)
     old=invitation(client,owner)
     body=invitation(client,owner,replace=old['session'])
     assert client.post(API+'/guest/invite/claim',json=old).status_code==404
@@ -113,8 +117,11 @@ def test_guest_cycle(client,monkeypatch,user,limit):
         for _ in range(5):
             assert client.get(path+'/pdf',headers=owner).content.startswith(b'%PDF')
         assert counts(client,owner)==(used,0,limit-used)
+        assert client.get(API+'/shop/customers',headers=owner).json()==[]
         with SessionLocal() as db:
             report=db.get(Report,result.json()['report_id'])
+            assert report.payload['cosmetic']['score'] is None
+            assert 'Guest functional inspection only' in report.payload['disclaimer']
             assert client.get(API+'/verify/'+report.public_token).status_code==200
             assert db.get(Usage,report.inspection_id).user_id==db.get(Shop,shop).owner_id
 

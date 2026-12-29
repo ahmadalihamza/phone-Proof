@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import numpy as np
 import zxingcpp
-from PIL import Image
+import cv2
 from sqlalchemy import select
 from pypdf import PdfReader
 from app.db import SessionLocal,utcnow
@@ -24,8 +24,12 @@ API='/api/v1'
 def report_qr_links(reader):
     links=[]
     for page in reader.pages:
-        for item in page.images:
-            symbols=zxingcpp.read_barcodes(item.image.convert('L'),formats=zxingcpp.BarcodeFormat.QRCode)
+        for ref in page['/Resources'].get('/XObject',{}).get_object().values() if '/XObject' in page['/Resources'] else ():
+            image=ref.get_object()
+            if image['/Subtype']!='/Image':
+                continue
+            pixels=np.frombuffer(image.get_data(),np.uint8).reshape(int(image['/Height']),int(image['/Width']))
+            symbols=zxingcpp.read_barcodes(pixels,formats=zxingcpp.BarcodeFormat.QRCode)
             links.extend(symbol.text for symbol in symbols)
     return links
 
@@ -54,8 +58,8 @@ def batch(client,user,id,rows):
         assert r.status_code==200,r.text
 
 def image_bytes(seed):
-    image=Image.fromarray(np.random.default_rng(seed).integers(25,225,(760,800,3),dtype=np.uint8))
-    buffer=io.BytesIO();image.save(buffer,format='JPEG',quality=95);return buffer.getvalue()
+    image=np.random.default_rng(seed).integers(25,225,(760,800,3),dtype=np.uint8)
+    return cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
 
 def cosmetic(client,user,id):
     token=client.post(f'{API}/inspections/{id}/pairing-token',headers=user).json()['token']
@@ -120,7 +124,7 @@ def test_pairing_single_use_and_expiry(client,user):
     assert client.post(API+'/pairing/join',headers=user,json=body|{'token':token}).status_code==409
 
 def test_quality_rejects_blank_small_and_invalid_images():
-    out=io.BytesIO();Image.new('RGB',(800,800),'white').save(out,format='JPEG')
+    out=io.BytesIO(cv2.imencode('.jpg',np.full((800,800,3),255,np.uint8))[1].tobytes())
     _,quality,_=quality_check(out.getvalue());assert not quality['accepted'];assert 'blur_or_insufficient_texture' in quality['reasons']
     with pytest.raises(ValueError):quality_check(b'not an image')
     _,good,_=quality_check(image_bytes(30));assert good['accepted']

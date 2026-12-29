@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     trial_duration_days: int = 14
     development_payments: bool = False
     require_cosmetic: bool = True
+    guest_functional_only: bool = False
     allowed_hosts: str = 'localhost,127.0.0.1,testserver,10.0.2.2'
     mfa_encryption_key: str = ''
     easypaisa_number: str = Field(default='', pattern=r'^$|^03[0-9]{9}$')

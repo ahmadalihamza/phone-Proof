@@ -1,9 +1,8 @@
 """Optional genuine model execution, isolated from HTTP request workers."""
 import hashlib
-import io
 import json
 from pathlib import Path
-from PIL import Image
+from .imaging import decode
 from celery import Celery
 from .config import settings
 from .db import SessionLocal
@@ -38,7 +37,7 @@ def run_inference(self,job_id):
             for image_id in job.image_ids:
                 image=db.get(InspectionImage,image_id)
                 if not image:raise ValueError('Image was replaced; request analysis again')
-                result=model.predict(Image.open(io.BytesIO(read_object(image.object_key))),verbose=False)[0]
+                result=model.predict(decode(read_object(image.object_key)),verbose=False)[0]
                 for box in result.boxes:
                     confidence=float(box.conf[0])
                     if confidence<float(manifest.get('threshold',0.55)):continue

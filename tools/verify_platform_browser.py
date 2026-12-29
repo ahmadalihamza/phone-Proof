@@ -1,6 +1,6 @@
 """Browser acceptance used by verify_android_backend.py --shop-platform."""
 import base64
-import io
+import numpy as np
 from pathlib import Path
 import re
 import secrets
@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from playwright.sync_api import expect, sync_playwright
-from PIL import Image
+import cv2
 
 
 def verify_wallet_review(origin, buyer, admin):
@@ -20,12 +20,11 @@ def verify_wallet_review(origin, buyer, admin):
     assert catalog['recipient'] == '03000000000'
     plan = next(p for p in catalog['plans'] if p['id'] == 'ep-pro')
     assert plan['currency'] == 'PKR' and plan['report_limit'] == 100
-    proof = io.BytesIO()
-    Image.new('RGB', (180, 240), 'gray').save(proof, 'PNG')
+    proof=cv2.imencode('.png', np.full((240,180,3),128,np.uint8))[1].tobytes()
     reference = '12345678'
     response = buyer.post(endpoint, headers={'Origin': origin, 'X-PhoneProof-Request': 'dashboard'},
                           multipart={'plan_id': plan['id'], 'terms': plan['terms'], 'reference': reference,
-                                     'proof': {'name': 'fixture.png', 'mimeType': 'image/png', 'buffer': proof.getvalue()}})
+                                     'proof': {'name': 'fixture.png', 'mimeType': 'image/png', 'buffer': proof}})
     assert response.status == 200, response.status
     claim = response.json()
     assert claim['latest']['status'] == 'PENDING' and not claim['active']

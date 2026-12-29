@@ -1,12 +1,11 @@
 """Prepaid shop inspections. Only device progress leaves the phone before Finish."""
 import base64
 import hmac
-import io
 import secrets
 from datetime import timedelta
 from uuid import UUID
 
-import qrcode
+from .imaging import qr_png
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, StrictBool, field_validator
 from sqlalchemy import func, select
@@ -29,6 +28,10 @@ VERSION = 'guest-v1'
 OPEN = ('INVITED','CONNECTED')
 PLANS = {'ep-pro':'easypaisa_manual','ep-plus':'easypaisa_manual',
          'creem-pro-30d-live-v1':'creem_live','creem-pro-plus-30d-live-v1':'creem_live'}
+
+
+def photos_required():
+    return settings.require_cosmetic and not settings.guest_functional_only
 
 
 def reservations(db,term_id):
@@ -99,7 +102,7 @@ def balance(user=Depends(current_user),db=DB):
     owner=sponsor(db,user.id)
     shop=shop_for(db,owner)
     _,info=allowance(db,owner)
-    if settings.require_cosmetic:
+    if photos_required():
         info.update(reason='Photo review required. Use signed-in sharing.',available=0)
     rows=db.execute(select(ShopSession,GuestHold).join(GuestHold).where(ShopSession.shop_id==shop.id,
         ShopSession.state.in_(OPEN),GuestHold.until>utcnow())).all()
@@ -111,7 +114,7 @@ def invite(data:New,user=Depends(current_user),db=DB):
     owner=sponsor(db,user.id)
     shop=shop_for(db,owner)
     term,info=allowance(db,owner)
-    if settings.require_cosmetic or not info['available']:
+    if photos_required() or not info['available']:
         raise HTTPException(409,info['reason'] or 'Use signed-in sharing for photo review')
     if data.replace:
         s,h=lock_pair(db,data.replace,shop.id)
@@ -128,9 +131,7 @@ def invite(data:New,user=Depends(current_user),db=DB):
     db.flush()
     db.add(GuestHold(session_id=s.id,term_id=term.id,sponsor_id=owner.id,until=until))
     audit(db,user.id,'GUEST_INVITED',data={'session_id':s.id})
-    stream=io.BytesIO()
-    qrcode.make(code).save(stream,format='PNG')
-    return dict(id=s.id,code=code,qr_png=base64.b64encode(stream.getvalue()).decode(),expires_at=until)
+    return dict(id=s.id,code=code,qr_png=base64.b64encode(qr_png(code)).decode(),expires_at=until)
 
 
 def status(s,h):
@@ -204,7 +205,7 @@ def credential(h,client):
 
 @router.post('/guest/invite/claim')
 def claim(data:Claim,db=DB):
-    if not data.consent or data.version!=VERSION or settings.require_cosmetic:
+    if not data.consent or data.version!=VERSION or photos_required():
         raise HTTPException(409,'Review the current sharing terms')
     owner,shop,s,h=lookup(db,data.code)
     term,info=allowance(db,owner)
@@ -294,7 +295,7 @@ def finish(data:Finish,db=DB):
         raise HTTPException(403,'Incorrect guest inspection')
     if s.state!='CONSENTED':
         _,info=allowance(db,owner)
-        if info['used']+info['reserved']>term.report_limit or settings.require_cosmetic:
+        if info['used']+info['reserved']>term.report_limit or photos_required():
             raise HTTPException(409,'Report unavailable. No inspection deducted.')
         if len({r.check_id for r in data.results})!=len(data.results):
             raise HTTPException(422,'Send the latest result for each diagnostic')
