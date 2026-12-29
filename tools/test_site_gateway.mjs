@@ -18,6 +18,16 @@ try {
   assert.equal((await post({...headers, Origin:"https://other.example"})).status,403);
   assert.equal((await post({Origin:site})).status,403);
   assert.equal(forwarded,undefined);
+  const hook="/api/v1/payments/webhooks/creem_live";
+  const raw="  {  }\n";
+  assert.equal((await get(hook,{method:"POST",body:raw})).status,401);
+  await get(hook,{method:"POST",body:raw,headers:{"creem-signature":"b".repeat(64),Cookie:"pp_web=fixture"}});
+  assert.equal(await forwarded.text(),raw);
+  assert.equal(forwarded.headers.get("creem-signature"),"b".repeat(64));
+  assert.equal(forwarded.headers.get("cookie"),null);
+  assert.equal((await get("/api/v1/payments/webhooks/creem",{method:"POST"})).status,403);
+  await get("/ready");
+  assert.equal(forwarded.url,api+"/ready");
   const response = await post(headers);
   assert.match(response.headers.get("Set-Cookie"),/HttpOnly/);
   assert.match(response.headers.get("Cache-Control"),/no-store/);

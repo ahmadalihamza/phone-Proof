@@ -118,20 +118,40 @@ function inspections(root,reports) {
 }
 async function payments(root) {
   const b=await request("admin/billing");
-  root.append(panel("Recent orders",table(["Customer","Reference","Provider","Amount","Status","Fulfilment",""],b.transactions.map(t=>[
-    t.user_email || t.user_id,t.provider_reference || t.id,providerName(t.provider),t.currency+" "+t.amount,badge(t.status),
-    badge(t.fulfillment_status),t.status==="PENDING" ? button("Reconcile",async()=>{
+  const attempts = new Map((b.payment_attempts || []).map(a=>[a.transaction_id,a]));
+  const attention = b.transactions.filter(t=>t.provider==="creem_live" &&
+    (t.fulfillment_status==="REVIEW_REQUIRED" || attempts.get(t.id)?.last_error ||
+      (t.status==="PENDING" && Date.now()-Date.parse(t.created_at)>86400000)));
+  if (attention.length) root.append(panel("Creem orders to review",table(["Reference","Status","Reason"],
+    attention.map(t=>[t.id,badge(t.status),label(attempts.get(t.id)?.last_error ||
+      (t.fulfillment_status==="REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "PENDING_OVER_24_HOURS"))]))));
+  const checkReversal = id => button("Check Creem reversal",()=>decide("Verify with Creem",
+    "A confirmed full refund suspends this term. No money will be moved.",async()=>{
+      const result=await request("admin/payments/"+id+"/review-creem",{});
+      await refresh();
+      notice("Creem · "+label(result.status));
+    }));
+  root.append(panel("Recent orders",table(["Customer","Reference","Order","Created / checked","Provider","Amount","Status","Fulfilment",""],b.transactions.map(t=>[
+    t.user_email || t.user_id,[t.id,t.provider_reference].filter(Boolean).join(" · "),attempts.get(t.id)?.order_id || "—",
+    [when(t.created_at),when(attempts.get(t.id)?.last_checked_at),attempts.get(t.id)?.last_error].filter(Boolean).join(" · "),providerName(t.provider),t.currency+" "+t.amount,badge(t.status),
+    badge(t.fulfillment_status),
+    t.status==="PAID" && t.provider==="creem_live" ? checkReversal(t.id) :
+    t.status==="PENDING" && t.provider==="creem_live" && !t.provider_reference ?
+      button("Link checkout",()=>decide("Recover existing checkout","Enter the matching Creem checkout ID (ch_…).",
+        async id=>{await request("admin/payments/"+t.id+"/recover-creem",{checkout_id:id.trim()});await refresh();},true)) :
+    t.status==="PENDING" ? button("Reconcile",async()=>{
       const result=await request("admin/payments/"+t.id+"/reconcile",{});
       await refresh();
       notice("Order status · "+label(result.status));
     }) : "—"
   ]))),
     panel("Active & historical subscriptions",table(["Customer","Plan","Status","Usage","Expires"],b.subscriptions.map(s=>[
-      s.user_email || s.user_id,s.plan_name || s.plan_id,badge(s.status),`${s.reports_used ?? 0} / ${s.report_limit ?? "—"}`,when(s.expires)
+      s.user_email || s.user_id,[s.plan_name || s.plan_id,s.provider && providerName(s.provider)].filter(Boolean).join(" / "),badge(s.status),`${s.reports_used ?? 0} / ${s.report_limit ?? "—"}`,when(s.expires)
     ]),"No subscription records yet.")),
     panel("Refund requests",table(["Transaction","Amount","Reason","Status","Review"],b.refunds.map(r=>{
       const ops=group();
-      if(["PENDING","REQUESTED"].includes(r.status))ops.append(button("Approve refund",()=>decide("Approve refund",r.reason,()=>request("admin/refunds/"+r.id+"/approve",{}))),button("Reject refund",()=>decide("Reject refund",r.reason,reason=>request("admin/refunds/"+r.id+"/reject",{reason}),true)));
+      if (r.provider==="creem_live" && r.status!=="REFUNDED") ops.append(checkReversal(r.transaction_id));
+      else if(["PENDING","REQUESTED"].includes(r.status))ops.append(button("Approve refund",()=>decide("Approve refund",r.reason,()=>request("admin/refunds/"+r.id+"/approve",{}))),button("Reject refund",()=>decide("Reject refund",r.reason,reason=>request("admin/refunds/"+r.id+"/reject",{reason}),true)));
       return [r.transaction_id,r.amount,r.reason,badge(r.status),ops];
     }),"No refund requests.")),
     panel("Payment verification",table(["Transaction","Provider","Attempts","Last check","Error"],b.payment_attempts.map(a=>[a.transaction_id,a.provider,a.verification_count,when(a.last_checked_at),a.last_error || "—"]),"No verification attempts.")));

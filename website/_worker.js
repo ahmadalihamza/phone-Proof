@@ -2,7 +2,7 @@
 const backend = "https://http--phoneproof-api--2lsx9bz6l89b.code.run";
 const site = "https://phoneoof.site";
 const pages = new Set(["/pricing", "/support", "/privacy", "/terms", "/delete-account",
-  "/user", "/account", "/shop", "/admin", "/payments/return"]);
+  "/ready", "/user", "/account", "/shop", "/admin", "/payments/return"]);
 
 function error(status, detail) {
   return Response.json({ detail }, { status, headers: { "Cache-Control": "no-store" } });
@@ -31,7 +31,14 @@ export default {
     }
     if (!read && (!api || request.method !== "POST")) return error(405, "Method unavailable");
     const headers = new Headers();
-    if (!read) {
+    const webhook = url.pathname === "/api/v1/payments/webhooks/creem_live";
+    if (webhook && !read) {
+      // Preserve Creem's exact body. Never forward a browser session or trust
+      // this event as proof of settlement. FastAPI authenticates the HMAC.
+      const signature = request.headers.get("creem-signature") || "";
+      if (!/^[0-9a-f]{64}$/.test(signature)) return error(401, "Invalid webhook signature");
+      headers.set("creem-signature", signature);
+    } else if (!read) {
       // Validate the browser origin BEFORE translating to FastAPI's pinned origin.
       if (request.headers.get("Origin") !== site ||
           request.headers.get("X-PhoneProof-Request") !== "dashboard") {
@@ -44,7 +51,7 @@ export default {
       if (request.headers.has(key)) headers.set(key, request.headers.get(key));
     }
     const session = request.headers.get("Cookie")?.match(/(?:^|;\s*)(pp_web=[^;]+)/);
-    if (api && session) headers.set("Cookie", session[1]);
+    if (api && !webhook && session) headers.set("Cookie", session[1]);
     const target = new URL(backend);
     target.pathname = path;
     target.search = url.search;
