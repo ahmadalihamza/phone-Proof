@@ -1,5 +1,7 @@
 # Local and hosted deployment
 
+For the 29 December 2026 Northflank release, follow the [paused Creem rollout](upgrade/CREEM_LIVE.md) before using any older payment instructions.
+
 ## First hosted release
 
 1. In your Render workspace, create a Blueprint from the GitHub branch `codex/shop-platform` and review the service plans. The Blueprint provisions the API, PostgreSQL and private Key Value service. Keep a separate staging database and keys. [Render Blueprint reference](https://render.com/docs/blueprint-spec)

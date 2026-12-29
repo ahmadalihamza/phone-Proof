@@ -41,3 +41,7 @@ Verify APK with Android SDK apksigner verify --print-certs and aapt dump badging
 ## Release notes for review
 
 Search checks by name, category or ID. See units and inspector confirmations. Recover a draft after leaving touch examination. Browse paginated inspection and report history. Easypaisa reviewers must check the wallet transaction, amount and parties. Advanced sensor timing is descriptive. PhoneProof cannot certify physical screen quality, original parts or guaranteed battery health.
+
+## 29 December 2026 | Direct 1.0.3 (4) | Local review only
+
+Code 225b432 on codex/creem-live-readiness. Signed output/astra/PhoneProof-Direct-1.0.3.apk matches the public signer. SHA-256 0E675B17A98AD7233E5CC61E8852BC15C40373EF1ED506A0D5FF95C23A19F235. No publication approval. Public version remains 1.0.1. output/astra/creem-final.zip contains the previous public APK and the proposed Pages routing, not the new candidate. Follow [production gates](CREEM_LIVE.md) before any distribution or payment activation. Recheck on an authorized device without clearing storage, replacing signing material, accessing private reports or running camera or microphone tests.
