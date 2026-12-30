@@ -24,6 +24,13 @@ def test_product_website_is_public_and_discloses_checkout_status(client):
     assert client.get(stylesheet).status_code==200
 
 
+def test_google_portals_send_origin_only_to_google(client):
+    for path in ('/user', '/account', '/shop'):
+        assert client.get(path).headers['referrer-policy'] == 'strict-origin-when-cross-origin'
+    for path in ('/admin', '/privacy', '/payments/return'):
+        assert client.get(path).headers['referrer-policy'] == 'no-referrer'
+
+
 def test_dashboard_assets_use_the_same_release_version(client):
     for path in ('/user','/account','/admin','/shop'):
         page=client.get(path)
