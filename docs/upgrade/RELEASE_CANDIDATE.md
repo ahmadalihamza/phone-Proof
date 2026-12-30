@@ -1,5 +1,9 @@
 # PhoneProof 1.0.1 • internal release packet
 
+## Current public release | 30 December 2026
+
+[Direct 1.0.4](https://phoneoof.site/download) is published with [release assets and checksum](https://github.com/ahmadalihamza/phone-Proof/releases/tag/direct-1.0.4). The APK is version code 5. Android 14 emulator checks confirmed a clean launch and in-place upgrade preserving an offline draft. Physical-device migration with completed reports remains unverified. See [deployment evidence](PROGRESS.md) and [card activation gates](CREEM_LIVE.md). Entries below record earlier checkpoints.
+
 **Direct 1.0.1 published on owner request.** Android source at 53687dd, [release revision](https://github.com/ahmadalihamza/phone-Proof/commit/c7368d76ce096c6e0819ec92a44e0edb2da47c01), [CI passed](https://github.com/ahmadalihamza/phone-Proof/actions/runs/50744871011). Release metadata commit c0058b2 was pushed to codex/astra-readiness and codex/shop-platform. No DNS changes, paid services, real transactions, changes to prices or Play submission.
 
 The [Direct APK](https://github.com/ahmadalihamza/phone-Proof/releases/download/direct-1.0.1/app-direct.apk) is 70,522,137 bytes, code 2, SHA-256 `2cce26aaa128d88d444166c097d7e25475b176d14121404e422225bcfddbabe3`. GitHub reported the same digest. Verified matching prior Direct signer, package name, API 29 minimum, target 36, four ABIs and 10 aligned libraries. A real in-place 1.0.0 upgrade with saved reports remains unverified. The installed owner Direct package was left alone. Copy at output/astra/rc-1.0.1/PhoneProof-Direct-1.0.1.apk.

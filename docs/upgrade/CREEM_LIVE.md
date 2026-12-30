@@ -1,5 +1,13 @@
 # Creem live release gate | 29 December 2026
 
+## 30 December 2026 | Current release status
+
+**Keep sales paused.** The steps below are historical setup notes. Production now uses app.northflank api, private B2, the original signing and MFA identity, a restricted production key, the checkout.completed webhook, and a single embedded reconciliation loop. Do not recreate the endpoint or replace keys. The deployed read-only preflight passed both product GET checks. Missing and invalid webhook signatures returned 401. Ten consecutive reconciliation heartbeats in a ten-minute runtime log window reported zero pending orders and no errors.
+
+Outstanding before opening sales: complete an isolated external Creem checkout through signed delivery and server reconciliation on the release code. Verify a single receipt and term on replay, both plan sizes, cancellation, decline and delayed delivery. Check the merchant pricing settings and live delivery monitoring. Keep all test credentials off production and use only a disposable test account and isolated receiver. Public /plans omits paused card offers by design. Easypaisa is served separately through authenticated /transfers.
+
+## Historical baseline before deployment
+
 **Hold sales.** Read-only observation in Chrome confirmed the phoneproof store can accept payments. There were no live webhooks. The owner subsequently confirmed merchant verification, KYC and payout setup on 29 December. Treat setup as complete. Actual transfer, buyer checkout and fulfillment remain separate facts. The owner handles bank, ID and tax information. No external order, refund, credentials or infrastructure created.
 
 ## Where things run
