@@ -62,6 +62,11 @@ export default {
         cf: { cacheEverything: false }
       });
       const response = new Response(upstream.body, upstream);
+      // Google Identity Services needs the login site's origin. Never send the
+      // dashboard path or query to Google, or change private report responses.
+      if (read && ["/user", "/account", "/shop"].includes(path)) {
+        response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+      }
       if (!asset) response.headers.set("Cache-Control", "private, no-store");
       if (!path.startsWith("/web/auth/")) response.headers.delete("Set-Cookie");
       if (response.headers.has("Location")) {

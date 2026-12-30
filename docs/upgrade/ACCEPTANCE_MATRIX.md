@@ -1,5 +1,16 @@
 # PhoneProof acceptance record
 
+## 30 December 2026 | Current status supersedes earlier checkpoints
+
+| Check | Result |
+|---|---|
+| PR 2 and PR 3 independent review, strict dependency audit, merge CI | Passed |
+| Private B2 and encrypted production restore before and after deployment | Passed with isolated restore limitations in PROGRESS.md |
+| Direct 1.0.4 signature, download integrity, clean install and draft upgrade | Passed on Android 14 emulators. Main phone untouched |
+| Guest report, retry and one quota deduction | Passed on disposable data. Live opt-in confirmed, authenticated production journey outstanding |
+| Creem product preflight, webhook registration, invalid signature rejection and worker heartbeats | Passed |
+| External checkout to verified entitlement | Passed on isolated Creem Test Mode with signed callbacks and replay. Live catalog enabled, genuine settlement untested |
+
 ## 22 Dec 2026 • verified downloads and dashboards
 
 - Chrome, read only, with the computer-use skill. Both in-progress inspections matched across user and admin by model, time and status. Neither was finalized. No individual measurement audit. Applied Mobbin redesign and plain-writing guidance without sharing private screens with external design services.

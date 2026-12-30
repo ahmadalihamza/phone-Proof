@@ -35,6 +35,12 @@ try {
   assert.equal(forwarded.headers.get("Origin"),api);
   assert.equal(await forwarded.text(),"{}");
   assert.equal((await get("/user/")).headers.get("Location"),site+"/user");
+  for (const path of ["/user", "/account", "/shop"]) {
+    assert.equal((await get(path)).headers.get("Referrer-Policy"),"strict-origin-when-cross-origin");
+  }
+  for (const path of ["/admin", "/r/private", "/api/v1/auth/capabilities"]) {
+    assert.equal((await get(path)).headers.get("Referrer-Policy"),null);
+  }
   assert.equal(await (await get("/apk/1.0.1/0.bin")).text(),"/apk/1.0.1/0.bin");
   assert.equal((await get("/api/v1/auth/me",{headers})).headers.has("Set-Cookie"),false);
   globalThis.fetch = async () => Response.redirect("https://other.example/");

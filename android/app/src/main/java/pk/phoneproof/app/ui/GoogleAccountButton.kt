@@ -45,13 +45,8 @@ internal fun GoogleAccountButton(vm:InspectionViewModel, session:ScreenSession) 
     val activity=LocalActivity.current ?: return
     if(!trustedGoogleEndpoint(session.origin,BuildConfig.API_BASE_URL,BuildConfig.DEBUG))return
     val api=remember(session) { session.api(activity) }
-    var available by remember { mutableStateOf(false) }
-    LaunchedEffect(session) {
-        available=try { withContext(Dispatchers.IO) {
-            JSONObject(api.call("auth/capabilities",authenticated=false)).optBoolean("google_sign_in_available")
-        } } catch(e:CancellationException) { throw e } catch(_:Exception) { false }
-    }
-    if(!available)return
+    // A transient network failure must not hide sign-in. The server issues a fresh
+    // challenge on each tap and rejects it if Google authentication is disabled.
     val busy by vm.busy.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     var pendingToken by remember { mutableStateOf<String?>(null) }
@@ -67,6 +62,7 @@ internal fun GoogleAccountButton(vm:InspectionViewModel, session:ScreenSession) 
                     val challenge=withContext(Dispatchers.IO) {
                         api.publicJsonAt(session.origin,"auth/google/challenge",JSONObject())
                     }
+                    session.requireCurrent(vm)
                     val option=GetSignInWithGoogleOption.Builder(challenge.getString("client_id"))
                         .setNonce(challenge.getString("nonce")).build()
                     val request=GetCredentialRequest.Builder().addCredentialOption(option).build()
@@ -92,12 +88,15 @@ internal fun GoogleAccountButton(vm:InspectionViewModel, session:ScreenSession) 
                 } else {
                     if(detail!="Invalid email or password")dismissLink()
                     error=when {
+                        e.status==503 -> "Google sign-in is temporarily unavailable. Try again or use email."
                         detail=="Use your existing sign-in method for this account" -> "Use your existing sign-in method for this account."
                         e.status==401 && linkToken==null -> "Google sign-in expired or couldn't be verified. Try again."
                         else -> e.message
                     }
                 }
-            } catch(e:Exception) { error=if(e is java.io.IOException)e.message else "Couldn't complete Google sign-in. Try again." }
+            } catch (_:java.io.IOException) {
+                error="Check your connection, then tap Continue with Google again."
+            } catch (_:Exception) { error="Couldn't complete Google sign-in. Try again." }
         }
     }
     OutlinedButton(onClick={signIn()},enabled=busy==null,modifier=Modifier.fillMaxWidth(),
