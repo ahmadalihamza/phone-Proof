@@ -9,7 +9,7 @@
 | Direct 1.0.4 signature, download integrity, clean install and draft upgrade | Passed on Android 14 emulators. Main phone untouched |
 | Guest report, retry and one quota deduction | Passed on disposable data. Live opt-in confirmed, authenticated production journey outstanding |
 | Creem product preflight, webhook registration, invalid signature rejection and worker heartbeats | Passed |
-| External checkout to verified entitlement | Pending. Card sales paused |
+| External checkout to verified entitlement | Passed on isolated Creem Test Mode with signed callbacks and replay. Live catalog enabled, genuine settlement untested |
 
 ## 22 Dec 2026 • verified downloads and dashboards
 

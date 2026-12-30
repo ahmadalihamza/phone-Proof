@@ -2,9 +2,9 @@
 
 ## 30 December 2026 | Current release status
 
-**Keep sales paused.** The steps below are historical setup notes. Production now uses app.northflank api, private B2, the original signing and MFA identity, a restricted production key, the checkout.completed webhook, and a single embedded reconciliation loop. Do not recreate the endpoint or replace keys. The deployed read-only preflight passed both product GET checks. Missing and invalid webhook signatures returned 401. Ten consecutive reconciliation heartbeats in a ten-minute runtime log window reported zero pending orders and no errors.
+**Live sales opened after isolated acceptance.** The steps below are historical setup notes. Production now uses app.northflank api, private B2, the original signing and MFA identity, a restricted production key, the checkout.completed webhook, and a single embedded reconciliation loop. Do not recreate the endpoint or replace keys. The deployed read-only preflight passed both product GET checks. Missing and invalid webhook signatures returned 401. Ten consecutive reconciliation heartbeats in a ten-minute runtime log window reported zero pending orders and no errors.
 
-Outstanding before opening sales: complete an isolated external Creem checkout through signed delivery and server reconciliation on the release code. Verify a single receipt and term on replay, both plan sizes, cancellation, decline and delayed delivery. Check the merchant pricing settings and live delivery monitoring. Keep all test credentials off production and use only a disposable test account and isolated receiver. Public /plans omits paused card offers by design. Easypaisa is served separately through authenticated /transfers.
+Both external sandbox purchases fulfilled once. The production sales pause is now false. Both API origins list only creem_live, Pro USD 5.42 and Pro Plus USD 7.23, each a single prepaid 30-day term. Easypaisa remains separate through authenticated /transfers. See PROGRESS.md for the acceptance evidence and the initial transient storage readiness failure. No live order, real settlement or payout was attempted. Follow the first genuine order procedure below.
 
 ## Historical baseline before deployment
 
