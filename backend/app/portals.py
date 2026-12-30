@@ -75,8 +75,11 @@ def dashboard_page(template:str, section:str | None = None):
         title = body.split('<h2>')[1].split('</h2>')[0]
         page = page[:page.index('<section')] + body.replace('h2>', 'h1>') + page[page.index('<footer'):]
         page = page.replace('Android phone inspections</title>', title + '</title>')
+    # Google checks the embedding origin. Keep unrelated pages private.
+    google_page = template in ('user-dashboard.html', 'dashboard.html')
     return HTMLResponse(page,headers={
-        'Cache-Control':'no-store','Content-Security-Policy':CSP,'Referrer-Policy':'no-referrer',
+        'Cache-Control':'no-store','Content-Security-Policy':CSP,
+        'Referrer-Policy':'strict-origin-when-cross-origin' if google_page else 'no-referrer',
         'X-Content-Type-Options':'nosniff','Cross-Origin-Opener-Policy':'same-origin-allow-popups'})
 
 
