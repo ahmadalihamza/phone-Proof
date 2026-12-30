@@ -77,6 +77,22 @@ class InspectionUxSmokeTest {
         }
     }
 
+    @Test fun googleSignInVisibleWithoutCapabilitiesOnLoginAndRegistration() {
+        // Isolated QA build with no server listening on the approved loopback endpoint.
+        assumeTrue(vm.api.baseUrl=="http://127.0.0.1:18768/api/v1/")
+        tab("Account").performClick()
+        val google=compose.onNodeWithText("Continue with Google")
+        google.assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitUntil(25000) {
+            compose.onAllNodesWithText("Check your connection, then tap Continue with Google again.").fetchSemanticsNodes().isNotEmpty()
+        }
+        google.assertIsEnabled()
+        compose.onNodeWithText("Create an account").performScrollTo().performClick()
+        google.performScrollTo().assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Already have an account? Sign in").performScrollTo().performClick()
+        google.performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
     @Test fun guestEntryRejectsOtherCodesWithoutAccountOrCamera() {
         assumeTrue(vm.api.vault.guestDraft()==null)
         compose.onNodeWithText("Join shop inspection").performScrollTo().performClick()
